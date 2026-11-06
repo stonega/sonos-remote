@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["bun"] },
+  "include": [
+    "tests/**/*.ts",
+    "examples/**/*.ts",
+    "scripts/**/*.ts",
+    "src/sonos/client.ts",
+    "src/sonos/xml.ts",
+    "src/sonos/types.ts",
+    "src/player/policy.ts"
+  ]
+}

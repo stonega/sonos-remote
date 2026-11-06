@@ -1,0 +1,31 @@
+export const themes = {
+  light: {
+    background: '#F4F6F3',
+    surface: '#FFFFFF',
+    secondary: '#E9EEE8',
+    text: '#26382D',
+    muted: '#69776B',
+    accent: '#D4EDC0',
+    accentStrong: '#366544',
+    border: '#DFE6DC',
+    danger: '#A84036',
+    dangerBg: '#FCEEEB',
+    art: ['#E0EACA', '#B5D2B7', '#8AAD9C'] as const,
+    status: 'dark' as const,
+  },
+  dark: {
+    background: '#141C18',
+    surface: '#1E2922',
+    secondary: '#2B382E',
+    text: '#E4EDDF',
+    muted: '#A8B6A8',
+    accent: '#B8DCA1',
+    accentStrong: '#A8D19E',
+    border: '#354339',
+    danger: '#FFB4AA',
+    dangerBg: '#492B28',
+    art: ['#435D47', '#2D5145', '#24443E'] as const,
+    status: 'light' as const,
+  },
+};
+export type Palette = typeof themes.light | typeof themes.dark;

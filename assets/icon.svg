@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Sonos Remote home and sound icon</title>
+  <rect width="1024" height="1024" rx="220" fill="#D4EDC0"/>
+  <path d="M265 470 512 265l247 205v244a45 45 0 0 1-45 45H310a45 45 0 0 1-45-45Z" fill="none" stroke="#315D43" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M400 535v65m75-110v155m75-155v155m75-110v65" fill="none" stroke="#315D43" stroke-width="34" stroke-linecap="round"/>
+</svg>

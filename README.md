@@ -76,6 +76,8 @@ Forget the mock speaker and remove forwarding with `adb reverse --remove tcp:140
 
 Read [architecture](docs/design/architecture.md), [developer setup](docs/implementation/setup.md), and [user instructions](docs/user/getting-started.md).
 
+See the [validation record](docs/implementation/validation.md) for the completed Android smoke checks and remaining real-speaker checks.
+
 ## References
 
 - [Sonos connection security](https://support.sonos.com/en-us/article/adjust-connection-security-settings)

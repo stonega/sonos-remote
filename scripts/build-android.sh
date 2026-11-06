@@ -19,5 +19,5 @@ pushd android >/dev/null
   --max-workers=2 --console=plain
 popd >/dev/null
 mkdir -p artifacts
-cp android/app/build/outputs/apk/release/app-release.apk artifacts/sonos-remote.apk
-printf 'APK: %s/artifacts/sonos-remote.apk\n' "$PWD"
+cp android/app/build/outputs/apk/release/app-release.apk "artifacts/${SONOS_APK_NAME:-sonos-remote.apk}"
+printf 'APK: %s/artifacts/%s\n' "$PWD" "${SONOS_APK_NAME:-sonos-remote.apk}"

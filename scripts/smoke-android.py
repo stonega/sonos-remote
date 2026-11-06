@@ -47,7 +47,7 @@ def wait_for(check, description, timeout=25):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         value = check()
-        if value:
+        if isinstance(value, ET.Element) or value:
             return value
         time.sleep(0.7)
     raise AssertionError(f'Timed out: {description}')
@@ -68,6 +68,24 @@ def tap(label):
     node = wait_for(lambda: find(label), label)
     x1, y1, x2, y2 = bounds(node)
     adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+
+def focused(label):
+    node = find(label)
+    return node is not None and node.get('focused') == 'true'
+
+
+def reveal(label):
+    dimensions = list(map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1]))
+    width, height = dimensions
+    for _ in range(4):
+        node = find(label)
+        if node is not None:
+            x1, y1, x2, y2 = bounds(node)
+            if 80 < (y1+y2)//2 < height-80:
+                return node
+        adb('shell', 'input', 'swipe', str(int(width*0.9)), str(int(height*0.75)), str(int(width*0.9)), str(int(height*0.3)), '400')
+    raise AssertionError(f'Could not scroll to {label}')
 
 
 def state(patch=None):
@@ -104,9 +122,14 @@ launch()
 wait_for(lambda: find('Connect my Sonos'), 'fresh app welcome screen')
 screenshot('welcome')
 tap('Connect my Sonos')
+if os.environ.get('SONOS_TEST_DISCOVERY') == '1':
+    tap('Find my Sonos')
+    wait_for(lambda: find('No speakers found yet. Check that Sonos is powered on, then try again or enter its IP address below.'), 'bounded native discovery on the isolated emulator LAN')
 tap('Speaker IP address')
+wait_for(lambda: focused('Speaker IP address'), 'speaker address focus')
 adb('shell', 'input', 'text', '127.0.0.1')
-adb('shell', 'input', 'keyevent', '4')
+wait_for(lambda: find('127.0.0.1'), 'typed speaker address')
+screenshot('setup-filled')
 tap('Connect to speaker')
 
 # The Android 17 local-network prompt may appear after the explicit connect action.
@@ -154,6 +177,14 @@ window_state = adb('shell', 'dumpsys', 'window')
 hold = re.search(r'mHoldScreenWindow=([^\n]+)', window_state)
 if hold:
     assert PACKAGE not in hold.group(1), 'Background app must release display hold'
+else:
+    assert not screen_awake(), 'Background app must release the screen-awake flag'
+time.sleep(2)
+with urllib.request.urlopen('http://127.0.0.1:1400/_test/requests', timeout=3) as response:
+    background_requests = len(json.load(response))
+time.sleep(3)
+with urllib.request.urlopen('http://127.0.0.1:1400/_test/requests', timeout=3) as response:
+    assert len(json.load(response)) == background_requests, 'Polling must stop in the background'
 launch()
 wait_for(lambda: find('External controller'), 'resume refresh')
 wait_for(screen_awake, 'resume during playback')
@@ -172,12 +203,21 @@ if os.environ.get('SONOS_SKIP_SETTINGS') != '1':
     screenshot('player-dark')
 
 state({'unavailable': True})
-wait_for(lambda: find('Retry connection'), 'disconnected state')
 wait_for(lambda: not screen_awake(), 'disconnection releases screen flag')
+reveal('Retry connection')
 state({'unavailable': False})
 tap('Retry connection')
 wait_for(screen_awake, 'reconnection restores playing state')
 tap('Pause')
 wait_for(lambda: not state()['playing'], 'leave mock paused')
-print('PASS: playback, volume, mute, external state, reconnect, foreground lifecycle, and screen-awake flags')
+adb('shell', 'am', 'force-stop', PACKAGE)
+launch()
+wait_for(lambda: find('External controller'), 'remembered speaker after app restart')
+assert not screen_awake(), 'Restored paused state must not keep the screen on'
+if os.environ.get('SONOS_SKIP_SETTINGS') != '1':
+    tap('Open settings')
+    assert find('dark theme').get('checked') == 'true', 'Theme preference must survive restart'
+    tap('Close settings')
+print('PASS: playback, volume, mute, external state, reconnect, saved speaker, foreground lifecycle, and screen-awake flags')
+print('Native discovery timeout:', 'passed' if os.environ.get('SONOS_TEST_DISCOVERY') == '1' else 'not requested')
 print('Settings/theme UI:', 'skipped' if os.environ.get('SONOS_SKIP_SETTINGS') == '1' else 'passed')

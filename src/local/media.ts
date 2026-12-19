@@ -153,6 +153,7 @@ export async function getWebCastState(): Promise<WebCastState> {
       canGoBack: false,
       canGoForward: false,
       hasAudio: false,
+      listeners: 0,
     };
   }
   return SonosNetwork.getWebCastState();

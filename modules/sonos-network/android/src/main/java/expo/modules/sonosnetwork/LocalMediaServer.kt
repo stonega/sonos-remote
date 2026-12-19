@@ -314,19 +314,25 @@ class LocalMediaServer(
     output.flush()
 
     val queue = WebAudioCastManager.subscribe()
-    // ~46ms silence matching 2048-frame Web Audio chunks; poll timeout > 46ms avoids injecting gaps during active playback.
-    val silence = ByteArray(8_192)
+    // Maintain exact 1.0x real-time PCM pacing during idle/browsing gaps so Sonos never starves & drops the WAV stream.
+    var lastSentNanos = System.nanoTime()
     try {
       while (running.get() && WebAudioCastManager.isCasting) {
-        val chunk = queue.poll(100, TimeUnit.MILLISECONDS)
+        val chunk = queue.poll(60, TimeUnit.MILLISECONDS)
         if (chunk == null) {
+          val nowNanos = System.nanoTime()
+          val elapsedMs = ((nowNanos - lastSentNanos) / 1_000_000L).coerceIn(45L, 120L)
+          val frames = ((elapsedMs * AudioCaptureEngine.SAMPLE_RATE) / 1000L).toInt().coerceAtLeast(1)
+          val silence = ByteArray(frames * 4)
           writeChunk(output, silence)
           output.flush()
+          lastSentNanos = nowNanos
           continue
         }
         if (chunk.isEmpty()) break
         writeChunk(output, chunk)
         output.flush()
+        lastSentNanos = System.nanoTime()
       }
       output.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
       output.flush()

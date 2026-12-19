@@ -25,6 +25,7 @@ export type WebCastState = {
   canGoBack: boolean;
   canGoForward: boolean;
   hasAudio: boolean;
+  listeners: number;
 };
 
 export type LocalMediaStatus = {

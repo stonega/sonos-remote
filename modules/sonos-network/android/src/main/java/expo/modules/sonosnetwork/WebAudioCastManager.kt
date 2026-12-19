@@ -71,6 +71,9 @@ object WebAudioCastManager {
   val hasRecentAudio: Boolean
     get() = System.nanoTime() - lastAudioNanos.get() < 3_000_000_000L
 
+  val listenerCount: Int
+    get() = subscribers.size
+
   val isPlaying: Boolean
     get() = mediaPlaying
 
@@ -112,6 +115,7 @@ object WebAudioCastManager {
     "canGoBack" to canGoBackState,
     "canGoForward" to canGoForwardState,
     "hasAudio" to hasRecentAudio,
+    "listeners" to subscribers.size,
   )
 
   fun attachTo(container: ViewGroup, initialUrl: String?) {
@@ -710,9 +714,13 @@ object WebAudioCastManager {
         }
       }, true);
 
-      document.addEventListener('click', function() {
+      function unlockAudio() {
+        if (window.__sonosCastActive) ensureAudioGraph();
         if (ctx && ctx.state === 'suspended') ctx.resume().catch(function() {});
-      }, true);
+      }
+      document.addEventListener('click', unlockAudio, true);
+      document.addEventListener('touchstart', unlockAudio, true);
+      document.addEventListener('pointerdown', unlockAudio, true);
 
       function ytVideoId(u) {
         try {

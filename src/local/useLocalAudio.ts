@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import type { LocalAudioTrack, LocalMediaStatus, WebCastState } from '../../modules/sonos-network';
 import { message } from '../player/useRemote';
@@ -54,6 +54,7 @@ const IDLE_WEB_STATE: WebCastState = {
   canGoBack: false,
   canGoForward: false,
   hasAudio: false,
+  listeners: 0,
 };
 
 export function useLocalAudio({
@@ -75,6 +76,7 @@ export function useLocalAudio({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const lastWebRebindAtRef = useRef(0);
 
   const syncWebState = useCallback(async () => {
     try {
@@ -147,6 +149,37 @@ export function useLocalAudio({
       sub.remove();
     };
   }, [status.webCasting, syncWebState]);
+
+  useEffect(() => {
+    if (!status.webCasting || !speaker || !status.webStreamUrl || busy) return;
+    if (!(webState.hasAudio || webState.playing) || webState.listeners > 0) return;
+    const now = Date.now();
+    if (now - lastWebRebindAtRef.current < 4500) return;
+    lastWebRebindAtRef.current = now;
+    const artwork =
+      status.liveArtUrl || (webState.artwork.startsWith('https://') ? webState.artwork : null);
+    void runAsync((client) =>
+      client.playLiveStream(
+        status.webStreamUrl,
+        webState.title || 'YouTube',
+        webState.artist || 'Web audio',
+        artwork,
+      ),
+    ).catch(() => undefined);
+  }, [
+    busy,
+    runAsync,
+    speaker,
+    status.liveArtUrl,
+    status.webCasting,
+    status.webStreamUrl,
+    webState.artist,
+    webState.artwork,
+    webState.hasAudio,
+    webState.listeners,
+    webState.playing,
+    webState.title,
+  ]);
 
   useEffect(() => {
     if (webState.url && /^https?:\/\//i.test(webState.url)) {
@@ -297,6 +330,7 @@ export function useLocalAudio({
       const artwork =
         nextStatus.liveArtUrl ||
         (latestWeb.artwork.startsWith('https://') ? latestWeb.artwork : null);
+      lastWebRebindAtRef.current = Date.now();
       await runAsync((client) =>
         client.playLiveStream(
           nextStatus.webStreamUrl,

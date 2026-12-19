@@ -76,4 +76,100 @@ describe('real HTTP/SOAP client against a mock Sonos', () => {
     expect(selected.state.volume).toBe(35);
     expect(coordinator.state.volume).toBe(28);
   });
+
+  test('plays a local music queue, seeks to selected track, enqueues next, and streams live audio via coordinator', async () => {
+    const selected = mockSpeaker('RINCON_SELECTED');
+    const coordinator = mockSpeaker('RINCON_COORDINATOR');
+    selected.config.coordinator = { id: 'RINCON_COORDINATOR', location: coordinator.location };
+    const client = new SonosClient(await SonosClient.connect(selected.location));
+
+    const tracks = [
+      {
+        id: '10',
+        uri: 'http://192.168.1.25:43210/s/tok/track/10.mp3',
+        title: 'First Song',
+        artist: 'Artist A',
+        album: 'Album 1',
+        duration: 180,
+        mimeType: 'audio/mpeg',
+        artwork: 'http://192.168.1.25:43210/s/tok/art/10.jpg',
+      },
+      {
+        id: '11',
+        uri: 'http://192.168.1.25:43210/s/tok/track/11.flac',
+        title: 'Second Song',
+        artist: 'Artist B',
+        album: 'Album 1',
+        duration: 240,
+        mimeType: 'audio/flac',
+        artwork: 'http://192.168.1.25:43210/s/tok/art/11.jpg',
+      },
+    ];
+
+    await client.playQueue(tracks, 1);
+    expect(await client.snapshot()).toMatchObject({
+      state: 'PLAYING',
+      title: 'Second Song',
+      artist: 'Artist B',
+      artwork: 'http://192.168.1.25:43210/s/tok/art/11.jpg',
+      trackUri: 'http://192.168.1.25:43210/s/tok/track/11.flac',
+    });
+    expect(selected.state.playing).toBe(false);
+
+    await client.enqueueTrack(
+      {
+        id: '12',
+        uri: 'http://192.168.1.25:43210/s/tok/track/12.m4a',
+        title: 'Queued Song',
+        artist: 'Artist C',
+        album: 'Album 2',
+        duration: 200,
+        mimeType: 'audio/mp4',
+      },
+      true,
+    );
+    await client.transport('Next');
+    expect((await client.snapshot()).title).toBe('Queued Song');
+
+    await client.playLiveStream(
+      'http://192.168.1.25:43210/s/tok/live.wav',
+      'Phone Audio',
+      'YouTube & Apps',
+    );
+    expect(await client.snapshot()).toMatchObject({
+      state: 'PLAYING',
+      title: 'Phone Audio',
+      artist: 'YouTube & Apps',
+      trackUri: 'http://192.168.1.25:43210/s/tok/live.wav',
+    });
+
+    await expect(client.playLiveStream('http://8.8.8.8/live.wav')).rejects.toThrow('local IPv4');
+  });
+
+  test('falls back to DIDL track duration when speaker reports 0:00:00 and uses GroupRenderingControl for stereo pairs', async () => {
+    const pair = mockSpeaker('RINCON_PAIR_LEFT');
+    pair.config.channelMapSet = 'RINCON_PAIR_LEFT:LF,LF;RINCON_PAIR_RIGHT:RF,RF';
+    pair.state.durationText = '0:00:00';
+    const client = new SonosClient(await SonosClient.connect(pair.location));
+
+    await client.playTrack({
+      id: '99',
+      uri: 'http://192.168.1.25:43210/s/tok/track/99.mp3',
+      title: 'Stereo Test',
+      artist: 'Duo',
+      album: 'Pair',
+      duration: 195,
+      mimeType: 'audio/mpeg',
+    });
+    await client.setVolume(44);
+    await client.setMute(true);
+
+    expect(await client.snapshot()).toMatchObject({
+      duration: 195,
+      volume: 44,
+      muted: true,
+    });
+    expect(pair.requests.some((r) => r.action === 'SetGroupVolume')).toBe(true);
+    expect(pair.requests.some((r) => r.action === 'SetGroupMute')).toBe(true);
+  });
 });

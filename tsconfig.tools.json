@@ -8,6 +8,7 @@
     "src/sonos/client.ts",
     "src/sonos/xml.ts",
     "src/sonos/types.ts",
-    "src/player/policy.ts"
+    "src/player/policy.ts",
+    "src/local/library.ts"
   ]
 }

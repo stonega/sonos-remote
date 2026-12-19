@@ -1,8 +1,10 @@
 // biome-ignore lint/correctness/useReactNativePlatformComponents: This application has Android as its only build target.
 import { type Permission, PermissionsAndroid, Platform } from 'react-native';
 import { SonosNetwork } from '../../modules/sonos-network';
-import { SonosClient } from './client';
+import { resolveDiscoveredSpeakers } from './resolve';
 import type { Speaker } from './types';
+
+export { resolveDiscoveredSpeakers };
 
 export async function ensureNetworkPermission(prompt = true): Promise<void> {
   if (Platform.OS !== 'android')
@@ -31,13 +33,5 @@ export async function ensureNetworkPermission(prompt = true): Promise<void> {
 export async function discoverSpeakers(): Promise<Speaker[]> {
   await ensureNetworkPermission();
   const locations = (await SonosNetwork?.discover(4000)) ?? [];
-  const results = await Promise.allSettled(
-    locations.map((location) => SonosClient.connect(location)),
-  );
-  const speakers = results.flatMap((result) =>
-    result.status === 'fulfilled' ? [result.value] : [],
-  );
-  return [...new Map(speakers.map((speaker) => [speaker.id, speaker])).values()].sort((a, b) =>
-    a.name.localeCompare(b.name),
-  );
+  return resolveDiscoveredSpeakers(locations);
 }

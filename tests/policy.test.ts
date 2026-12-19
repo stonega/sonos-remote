@@ -8,6 +8,7 @@ const snapshot: PlayerSnapshot = {
   artist: '',
   album: '',
   artwork: null,
+  trackUri: '',
   duration: 0,
   position: 0,
   volume: 28,
@@ -26,9 +27,10 @@ test('screen-awake policy requires enabled setting, foreground visibility, and f
   expect(shouldKeepAwake(true, true, null, 1500)).toBe(false);
 });
 
-test('transport capabilities disable unsupported live-stream actions', () => {
+test('transport capabilities disable unsupported live-stream actions and accept Sonos seek action', () => {
   expect(supports(snapshot, 'Pause')).toBe(true);
   expect(supports(snapshot, 'Seek')).toBe(false);
+  expect(supports({ ...snapshot, actions: ['Play', 'X_DLNA_SeekTime'] }, 'Seek')).toBe(true);
   expect(supports(null, 'Play')).toBe(false);
 });
 

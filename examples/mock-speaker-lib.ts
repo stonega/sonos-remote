@@ -2,25 +2,26 @@ import { SERVICES } from '../src/sonos/types';
 import { escapeXml, object, parseXml, secondsClock, text } from '../src/sonos/xml';
 
 export const MOCK_ID = 'RINCON_TEST00000001400';
+export type MockQueueItem = { uri: string; metadata: string };
 export type MockState = {
   playing: boolean;
   volume: number;
   muted: boolean;
   position: number;
+  durationText: string;
   title: string;
+  trackUri: string;
+  trackMetaData: string | null;
+  queue: MockQueueItem[];
+  queueIndex: number;
   unavailable: boolean;
   faultAction: string | null;
 };
 
 export function deviceXml(origin: string, id = MOCK_ID) {
-  return `<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion><device><deviceType>urn:schemas-upnp-org:device:ZonePlayer:1</deviceType><friendlyName>Studio test speaker</friendlyName><roomName>Studio · test speaker</roomName><manufacturer>Sonos, Inc.</manufacturer><modelName>Sonos One (mock)</modelName><UDN>uuid:${id}</UDN><serviceList>${Object.entries(
-    SERVICES,
-  )
-    .map(
-      ([name, type]) =>
-        `<service><serviceType>${type}</serviceType><serviceId>urn:upnp-org:serviceId:${name}</serviceId><controlURL>${origin}/${name}/Control</controlURL><eventSubURL>/${name}/Event</eventSubURL><SCPDURL>/xml/${name}.xml</SCPDURL></service>`,
-    )
-    .join('')}</serviceList></device></root>`;
+  const serviceNode = (name: string, type: string) =>
+    `<service><serviceType>${type}</serviceType><serviceId>urn:upnp-org:serviceId:${name}</serviceId><controlURL>${origin}/${name}/Control</controlURL><eventSubURL>/${name}/Event</eventSubURL><SCPDURL>/xml/${name}.xml</SCPDURL></service>`;
+  return `<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion><device><deviceType>urn:schemas-upnp-org:device:ZonePlayer:1</deviceType><friendlyName>Studio test speaker</friendlyName><roomName>Studio · test speaker</roomName><manufacturer>Sonos, Inc.</manufacturer><modelName>Sonos One (mock)</modelName><UDN>uuid:${id}</UDN><serviceList>${serviceNode('topology', SERVICES.topology)}</serviceList><deviceList><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>Studio test speaker Media Renderer</friendlyName><manufacturer>Sonos, Inc.</manufacturer><modelName>Sonos One (mock)</modelName><UDN>uuid:${id}_MR</UDN><serviceList>${serviceNode('transport', SERVICES.transport)}${serviceNode('rendering', SERVICES.rendering)}${serviceNode('groupRendering', SERVICES.groupRendering)}</serviceList></device></deviceList></device></root>`;
 }
 
 export function metadataXml(title = 'Slow mornings') {
@@ -32,8 +33,10 @@ export function topologyXml(
   coordinatorId: string,
   memberLocation: string,
   coordinatorLocation = memberLocation,
+  channelMapSet = '',
 ) {
-  return `<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="${coordinatorId}" ID="test-group"><ZoneGroupMember UUID="${memberId}" Location="${escapeXml(memberLocation)}" ZoneName="Studio" />${memberId === coordinatorId ? '' : `<ZoneGroupMember UUID="${coordinatorId}" Location="${escapeXml(coordinatorLocation)}" ZoneName="Coordinator" />`}</ZoneGroup></ZoneGroups><VanishedDevices /></ZoneGroupState>`;
+  const bondAttr = channelMapSet ? ` ChannelMapSet="${escapeXml(channelMapSet)}"` : '';
+  return `<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="${coordinatorId}" ID="test-group"><ZoneGroupMember UUID="${memberId}" Location="${escapeXml(memberLocation)}" ZoneName="Studio"${bondAttr} />${memberId === coordinatorId ? '' : `<ZoneGroupMember UUID="${coordinatorId}" Location="${escapeXml(coordinatorLocation)}" ZoneName="Coordinator" />`}</ZoneGroup></ZoneGroups><VanishedDevices /></ZoneGroupState>`;
 }
 
 export function createMockSpeaker(port = 0, id = MOCK_ID) {
@@ -42,12 +45,27 @@ export function createMockSpeaker(port = 0, id = MOCK_ID) {
     volume: 28,
     muted: false,
     position: 32,
+    durationText: '0:04:12',
     title: 'Slow mornings',
+    trackUri: 'x-sonos-test:track',
+    trackMetaData: null,
+    queue: [],
+    queueIndex: 0,
     unavailable: false,
     faultAction: null,
   };
+  const syncQueueTrack = () => {
+    const item = state.queue[state.queueIndex];
+    if (!item) return;
+    state.trackUri = item.uri;
+    state.trackMetaData = item.metadata;
+    state.position = 0;
+  };
   const requests: { action: string; args: Record<string, unknown> }[] = [];
-  const config = { coordinator: null as { id: string; location: string } | null };
+  const config = {
+    coordinator: null as { id: string; location: string } | null,
+    channelMapSet: '',
+  };
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port,
@@ -95,6 +113,7 @@ export function createMockSpeaker(port = 0, id = MOCK_ID) {
               config.coordinator?.id ?? id,
               `${url.origin}/xml/device_description.xml`,
               config.coordinator?.location,
+              config.channelMapSet,
             ),
           });
         case 'GetTransportInfo':
@@ -105,16 +124,18 @@ export function createMockSpeaker(port = 0, id = MOCK_ID) {
           });
         case 'GetPositionInfo':
           return response({
-            Track: 1,
-            TrackDuration: '0:04:12',
-            TrackMetaData: metadataXml(state.title),
-            TrackURI: 'x-sonos-test:track',
+            Track: state.queue.length > 0 ? state.queueIndex + 1 : 1,
+            TrackDuration: state.durationText,
+            TrackMetaData: state.trackMetaData ?? metadataXml(state.title),
+            TrackURI: state.trackUri,
             RelTime: secondsClock(state.position),
             AbsTime: 'NOT_IMPLEMENTED',
           });
         case 'GetVolume':
+        case 'GetGroupVolume':
           return response({ CurrentVolume: state.volume });
         case 'GetMute':
+        case 'GetGroupMute':
           return response({ CurrentMute: state.muted ? 1 : 0 });
         case 'GetCurrentTransportActions':
           return response({ Actions: 'Play,Pause,Stop,Next,Previous,Seek' });
@@ -126,23 +147,79 @@ export function createMockSpeaker(port = 0, id = MOCK_ID) {
           state.playing = false;
           return response({});
         case 'Next':
-          state.title = 'A new afternoon';
-          state.position = 0;
+          if (state.queue.length > 0 && state.queueIndex + 1 < state.queue.length) {
+            state.queueIndex++;
+            syncQueueTrack();
+          } else {
+            state.title = 'A new afternoon';
+            state.trackMetaData = null;
+            state.position = 0;
+          }
           return response({});
         case 'Previous':
-          state.title = 'Slow mornings';
-          state.position = 0;
+          if (state.queue.length > 0 && state.queueIndex > 0) {
+            state.queueIndex--;
+            syncQueueTrack();
+          } else {
+            state.title = 'Slow mornings';
+            state.trackMetaData = null;
+            state.position = 0;
+          }
           return response({});
+        case 'SetAVTransportURI': {
+          const uri = text(args.CurrentURI);
+          const meta = text(args.CurrentURIMetaData);
+          if (uri.startsWith('x-rincon-queue:') && state.queue.length > 0) {
+            state.queueIndex = 0;
+            syncQueueTrack();
+          } else {
+            state.trackUri = uri;
+            state.trackMetaData = meta || null;
+            state.position = 0;
+          }
+          return response({});
+        }
+        case 'RemoveAllTracksFromQueue':
+          state.queue = [];
+          state.queueIndex = 0;
+          return response({});
+        case 'AddURIToQueue': {
+          const item: MockQueueItem = {
+            uri: text(args.EnqueuedURI),
+            metadata: text(args.EnqueuedURIMetaData),
+          };
+          const asNext = text(args.EnqueueAsNext) === '1';
+          if (asNext && state.queue.length > 0) {
+            state.queue.splice(state.queueIndex + 1, 0, item);
+          } else {
+            state.queue.push(item);
+          }
+          return response({
+            FirstTrackNumberEnqueued: state.queue.length,
+            NumTracksAdded: 1,
+            NewQueueLength: state.queue.length,
+          });
+        }
         case 'SetVolume':
+        case 'SetGroupVolume':
           state.volume = Number(text(args.DesiredVolume));
           return response({});
         case 'SetMute':
+        case 'SetGroupMute':
           state.muted = text(args.DesiredMute) === '1';
           return response({});
         case 'Seek':
-          state.position = text(args.Target)
-            .split(':')
-            .reduce((n, value) => n * 60 + Number(value), 0);
+          if (text(args.Unit) === 'TRACK_NR') {
+            const trackNumber = Number(text(args.Target));
+            if (trackNumber >= 1 && trackNumber <= state.queue.length) {
+              state.queueIndex = trackNumber - 1;
+              syncQueueTrack();
+            }
+          } else {
+            state.position = text(args.Target)
+              .split(':')
+              .reduce((n, value) => n * 60 + Number(value), 0);
+          }
           return response({});
         default:
           return fault();

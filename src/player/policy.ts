@@ -19,7 +19,11 @@ export function retryDelay(failures: number): number {
 }
 
 export function supports(snapshot: PlayerSnapshot | null, action: string): boolean {
-  return snapshot?.actions.includes(action) ?? false;
+  if (!snapshot) return false;
+  if (action === 'Seek') {
+    return snapshot.actions.includes('Seek') || snapshot.actions.includes('X_DLNA_SeekTime');
+  }
+  return snapshot.actions.includes(action);
 }
 
 export function displayTime(seconds: number): string {

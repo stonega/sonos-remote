@@ -1,9 +1,8 @@
 import { LinearGradient } from 'expo-linear-gradient';
-import { AudioLines } from 'lucide-react-native';
 import { useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
-import Svg, { Circle, Path } from 'react-native-svg';
-import type { Palette } from './theme';
+import Svg, { Circle } from 'react-native-svg';
+import { type Palette, radius } from './theme';
 
 export function Artwork({
   uri,
@@ -15,23 +14,46 @@ export function Artwork({
   size?: number;
 }) {
   const [failedUri, setFailedUri] = useState<string | null>(null);
+  const showImage = Boolean(uri && uri !== failedUri);
+
   return (
     <View
-      style={{ width: size, height: size, borderRadius: 30, overflow: 'hidden' }}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: radius.sm,
+        overflow: 'hidden',
+        backgroundColor: palette.secondary,
+      }}
       accessible
       accessibilityLabel="Album artwork"
     >
-      <LinearGradient colors={palette.art} style={StyleSheet.absoluteFill} />
+      <LinearGradient colors={palette.artBg} style={StyleSheet.absoluteFill} />
       <Svg width="100%" height="100%" viewBox="0 0 300 300" style={StyleSheet.absoluteFill}>
-        <Circle cx="221" cy="85" r="50" fill="#F5E9B9" opacity={0.8} />
-        <Path d="M-10 208 Q80 75 180 180 T330 130 V310 H-10Z" fill="#729A7C" opacity={0.7} />
-        <Path d="M-20 258 Q85 132 203 237 T330 190 V310 H-20Z" fill="#456E5C" opacity={0.8} />
-        <Path d="M-20 294 Q120 202 214 283 T330 248 V310 H-20Z" fill="#31574B" />
+        <Circle cx="150" cy="150" r="118" fill="none" stroke={palette.artLine} strokeWidth="0.9" />
+        <Circle
+          cx="150"
+          cy="150"
+          r="94"
+          fill="none"
+          stroke={palette.artLine}
+          strokeWidth="0.8"
+          opacity={0.85}
+        />
+        <Circle
+          cx="150"
+          cy="150"
+          r="70"
+          fill="none"
+          stroke={palette.artLine}
+          strokeWidth="0.8"
+          opacity={0.7}
+        />
+        <Circle cx="150" cy="150" r="46" fill="none" stroke={palette.artLine} strokeWidth="0.9" />
+        <Circle cx="150" cy="150" r="12" fill="none" stroke={palette.artCenter} strokeWidth="1.1" />
+        <Circle cx="150" cy="150" r="3" fill={palette.artCenter} />
       </Svg>
-      <View style={{ position: 'absolute', top: 20, left: 20, opacity: 0.7 }}>
-        <AudioLines color="#294C3D" size={28} strokeWidth={1.5} />
-      </View>
-      {uri && uri !== failedUri ? (
+      {showImage && uri ? (
         <Image
           source={{ uri }}
           style={StyleSheet.absoluteFill}
@@ -39,6 +61,17 @@ export function Artwork({
           onError={() => setFailedUri(uri)}
         />
       ) : null}
+      <View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            borderRadius: radius.sm,
+            borderWidth: 1,
+            borderColor: palette.artworkBorder,
+          },
+        ]}
+      />
     </View>
   );
 }

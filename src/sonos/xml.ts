@@ -1,5 +1,5 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import { SERVICES, type Speaker } from './types';
+import { type PlayableTrack, SERVICES, type Speaker } from './types';
 
 type XmlObject = Record<string, unknown>;
 const parser = new XMLParser({
@@ -76,6 +76,14 @@ export function deviceLocation(address: string): string {
   return `${url.origin}/xml/device_description.xml`;
 }
 
+function collectServices(deviceNode: XmlObject): XmlObject[] {
+  const services = list(object(deviceNode.serviceList).service).map(object);
+  for (const nested of list(object(deviceNode.deviceList).device)) {
+    services.push(...collectServices(object(nested)));
+  }
+  return services;
+}
+
 export function parseDevice(xml: string, location: string): Speaker {
   const url = localUrl(location);
   const root = object(parseXml(xml).root);
@@ -87,13 +95,13 @@ export function parseDevice(xml: string, location: string): Speaker {
     throw new Error('This address did not respond as a Sonos speaker.');
   }
   const services: Speaker['services'] = {};
-  for (const item of list(object(device.serviceList).service)) {
-    const service = object(item);
+  for (const service of collectServices(device)) {
     for (const [key, type] of Object.entries(SERVICES)) {
-      if (text(service.serviceType) === type) {
+      const serviceKey = key as keyof typeof SERVICES;
+      if (!services[serviceKey] && text(service.serviceType) === type) {
         const endpoint = localUrl(new URL(text(service.controlURL), url.origin).toString());
         if (endpoint.origin !== url.origin) throw new Error('Invalid Sonos service address.');
-        services[key as keyof typeof SERVICES] = endpoint.toString();
+        services[serviceKey] = endpoint.toString();
       }
     }
   }
@@ -138,7 +146,7 @@ export function soapResult(xml: string, action: string): XmlObject {
 }
 
 export function clockSeconds(value: string): number {
-  const match = /^(\d+):([0-5]\d):([0-5]\d)$/.exec(value);
+  const match = /^(\d+):([0-5]\d):([0-5]\d)(?:\.\d+)?$/.exec(value.trim());
   return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;
 }
 
@@ -150,36 +158,152 @@ export function secondsClock(seconds: number): string {
 }
 
 export function trackMetadata(xml: string, origin: string) {
-  const empty = { title: '', artist: '', album: '', artwork: null as string | null };
+  const empty = { title: '', artist: '', album: '', artwork: null as string | null, duration: 0 };
   if (!xml || xml === 'NOT_IMPLEMENTED') return empty;
   const metadata = object(list(object(parseXml(xml)['DIDL-Lite']).item)[0]);
   const art = text(metadata.albumArtURI);
   let artwork: string | null = null;
   if (art) {
-    const url = new URL(art, origin);
-    if (url.protocol === 'https:' || (url.protocol === 'http:' && url.origin === origin))
-      artwork = url.toString();
+    try {
+      const url = new URL(art, origin);
+      if (url.protocol === 'https:' || (url.protocol === 'http:' && url.origin === origin)) {
+        artwork = url.toString();
+      } else if (url.protocol === 'http:') {
+        artwork = localUrl(url.toString()).toString();
+      }
+    } catch {
+      artwork = null;
+    }
   }
+  const res = object(list(metadata.res)[0]);
   return {
     title: text(metadata.title),
-    artist: text(metadata.creator) || text(metadata.artist),
+    artist: text(metadata.creator) || text(metadata.artist) || text(metadata.streamContent),
     album: text(metadata.album),
     artwork,
+    duration: clockSeconds(text(res['@_duration'])),
   };
 }
 
-export function coordinatorLocation(xml: string, playerId: string): string | null {
+export function topologyLocations(xml: string): string[] {
+  const parsed = parseXml(xml);
+  const state = object(parsed.ZoneGroupState ?? parsed);
+  const groups = object(state.ZoneGroups ?? state);
+  const locations = new Set<string>();
+  for (const value of list(groups.ZoneGroup)) {
+    const group = object(value);
+    for (const raw of list(group.ZoneGroupMember)) {
+      const member = object(raw);
+      if (text(member['@_Invisible']) === '1') continue;
+      const location = text(member['@_Location']);
+      if (!location) continue;
+      try {
+        locations.add(localUrl(location).toString());
+      } catch {
+        // Ignore invalid or non-local locations from topology metadata.
+      }
+    }
+  }
+  return [...locations];
+}
+
+export function localStreamUri(input: string): string {
+  if (input.startsWith('x-rincon-mp3radio://')) {
+    const httpEquivalent = `http://${input.slice('x-rincon-mp3radio://'.length)}`;
+    localUrl(httpEquivalent);
+    return input;
+  }
+  return localUrl(input).toString();
+}
+
+export function localTrackArtwork(trackUri: string): string | null {
+  if (!trackUri) return null;
+  try {
+    const url = localUrl(trackUri);
+    const match = /^(\/s\/[a-f0-9]+)\/track\/(\d+)\.[a-z0-9]+$/i.exec(url.pathname);
+    if (!match) return null;
+    return `${url.origin}${match[1]}/art/${match[2]}.jpg`;
+  } catch {
+    return null;
+  }
+}
+
+export function trackDidl(track: PlayableTrack): string {
+  const uri = localStreamUri(track.uri);
+  const mime = track.mimeType || 'audio/mpeg';
+  const durationAttr = track.duration > 0 ? ` duration="${secondsClock(track.duration)}"` : '';
+  const art = track.artwork ? localUrl(track.artwork).toString() : null;
+  return (
+    '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" ' +
+    'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ' +
+    'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" ' +
+    'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">' +
+    `<item id="${escapeXml(track.id)}" parentID="-1" restricted="true">` +
+    `<dc:title>${escapeXml(track.title || 'Untitled')}</dc:title>` +
+    (track.artist ? `<dc:creator>${escapeXml(track.artist)}</dc:creator>` : '') +
+    (track.album ? `<upnp:album>${escapeXml(track.album)}</upnp:album>` : '') +
+    (art ? `<upnp:albumArtURI>${escapeXml(art)}</upnp:albumArtURI>` : '') +
+    '<upnp:class>object.item.audioItem.musicTrack</upnp:class>' +
+    `<res protocolInfo="http-get:*:${escapeXml(mime)}:DLNA.ORG_OP=01;DLNA.ORG_CI=0"${durationAttr}>${escapeXml(uri)}</res>` +
+    '</item></DIDL-Lite>'
+  );
+}
+
+export function liveStreamDidl(
+  uri: string,
+  title: string,
+  artist = 'Phone Audio',
+  mimeType = 'audio/wav',
+): string {
+  const validated = localStreamUri(uri);
+  const isRadio = validated.startsWith('x-rincon-mp3radio://');
+  const itemClass = isRadio
+    ? 'object.item.audioItem.audioBroadcast'
+    : 'object.item.audioItem.musicTrack';
+  const protocolInfo =
+    mimeType === 'audio/wav'
+      ? 'http-get:*:audio/wav:DLNA.ORG_PN=WAV;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000'
+      : `http-get:*:${escapeXml(mimeType)}:*`;
+  return (
+    '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" ' +
+    'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ' +
+    'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" ' +
+    'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">' +
+    '<item id="phone-live-cast" parentID="-1" restricted="true">' +
+    `<dc:title>${escapeXml(title || 'Phone Audio')}</dc:title>` +
+    `<dc:creator>${escapeXml(artist)}</dc:creator>` +
+    `<upnp:class>${itemClass}</upnp:class>` +
+    `<res protocolInfo="${protocolInfo}">${escapeXml(validated)}</res>` +
+    '</item></DIDL-Lite>'
+  );
+}
+
+export function coordinatorInfo(
+  xml: string,
+  playerId: string,
+): { location: string | null; bonded: boolean } {
   const parsed = parseXml(xml);
   const state = object(parsed.ZoneGroupState ?? parsed);
   const groups = object(state.ZoneGroups ?? state);
   for (const value of list(groups.ZoneGroup)) {
     const group = object(value);
     const members = list(group.ZoneGroupMember).map(object);
-    if (!members.some((member) => text(member['@_UUID']) === playerId)) continue;
+    const matched = members.find((member) => text(member['@_UUID']) === playerId);
+    if (!matched) continue;
     const coordinator = members.find(
       (member) => text(member['@_UUID']) === text(group['@_Coordinator']),
     );
-    return coordinator ? localUrl(text(coordinator['@_Location'])).toString() : null;
+    const bonded = Boolean(
+      text(matched['@_ChannelMapSet']) || text(coordinator?.['@_ChannelMapSet']),
+    );
+    return {
+      location: coordinator ? localUrl(text(coordinator['@_Location'])).toString() : null,
+      bonded,
+    };
   }
-  return null;
+  return { location: null, bonded: false };
+}
+
+export function coordinatorLocation(xml: string, playerId: string): string | null {
+  return coordinatorInfo(xml, playerId).location;
 }

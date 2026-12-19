@@ -123,8 +123,9 @@ wait_for(lambda: find('Connect my Sonos'), 'fresh app welcome screen')
 screenshot('welcome')
 tap('Connect my Sonos')
 if os.environ.get('SONOS_TEST_DISCOVERY') == '1':
-    tap('Find my Sonos')
     wait_for(lambda: find('No speakers found yet. Check that Sonos is powered on, then try again or enter its IP address below.'), 'bounded native discovery on the isolated emulator LAN')
+if find('Speaker IP address') is None:
+    tap('Connect by IP address')
 tap('Speaker IP address')
 wait_for(lambda: focused('Speaker IP address'), 'speaker address focus')
 adb('shell', 'input', 'text', '127.0.0.1')

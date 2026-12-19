@@ -6,12 +6,10 @@ import * as SystemUI from 'expo-system-ui';
 import {
   Cast,
   ChevronDown,
-  Minus,
   Monitor,
   Music,
   Pause,
   Play,
-  Plus,
   Settings2,
   SkipBack,
   SkipForward,
@@ -340,144 +338,69 @@ function RemoteScreen() {
             </View>
 
             <View
+              className="flex-row items-center gap-1"
               style={{
                 backgroundColor: palette.subtleSurface,
                 borderRadius: radius.md,
                 borderWidth: 1,
                 borderColor: palette.border,
-                paddingHorizontal: 14,
-                paddingTop: 12,
-                paddingBottom: 6,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
               }}
             >
-              <View
-                className="flex-row items-center justify-between"
-                style={{ paddingHorizontal: 2 }}
-              >
-                <Text
-                  style={{
-                    color: palette.muted,
-                    fontSize: 11,
-                    fontWeight: '600',
-                    letterSpacing: 1.2,
-                  }}
-                >
-                  VOLUME
-                </Text>
-                <View className="flex-row items-center gap-2">
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Volume down"
-                    disabled={disconnected}
-                    onPress={() => {
-                      const next = Math.max(0, displayedVolume - 4);
-                      remote.setVolume(next);
-                    }}
-                    style={({ pressed }) => ({
-                      width: 26,
-                      height: 26,
-                      borderRadius: radius.xs,
-                      backgroundColor: palette.surface,
-                      borderWidth: 1,
-                      borderColor: palette.border,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      opacity: disconnected ? 0.3 : pressed ? 0.6 : 1,
-                    })}
-                  >
-                    <Minus size={13} strokeWidth={1.8} color={palette.text} />
-                  </Pressable>
-                  <Text
-                    style={{
-                      color: palette.text,
-                      fontSize: 12,
-                      fontWeight: '500',
-                      fontVariant: ['tabular-nums'],
-                      minWidth: 38,
-                      textAlign: 'center',
-                    }}
-                  >
-                    {snapshot?.muted ? 'Muted' : `${displayedVolume}%`}
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Volume up"
-                    disabled={disconnected}
-                    onPress={() => {
-                      const next = Math.min(100, displayedVolume + 4);
-                      remote.setVolume(next);
-                    }}
-                    style={({ pressed }) => ({
-                      width: 26,
-                      height: 26,
-                      borderRadius: radius.xs,
-                      backgroundColor: palette.surface,
-                      borderWidth: 1,
-                      borderColor: palette.border,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      opacity: disconnected ? 0.3 : pressed ? 0.6 : 1,
-                    })}
-                  >
-                    <Plus size={13} strokeWidth={1.8} color={palette.text} />
-                  </Pressable>
-                </View>
-              </View>
-              <View className="flex-row items-center gap-1" style={{ marginTop: 2 }}>
-                <IconButton
-                  icon={snapshot?.muted ? VolumeX : Volume1}
-                  label={snapshot?.muted ? 'Unmute speaker' : 'Mute speaker'}
-                  disabled={disconnected}
-                  onPress={() => remote.setMute(!snapshot?.muted)}
-                  palette={palette}
-                  size={38}
-                  iconSize={18}
-                />
-                <Slider
-                  accessibilityLabel="Speaker volume"
-                  accessibilityValue={{
-                    min: 0,
-                    max: 100,
-                    now: displayedVolume,
-                  }}
-                  style={{ flex: 1, height: 40 }}
-                  minimumValue={0}
-                  maximumValue={100}
-                  step={1}
-                  value={displayedVolume}
-                  disabled={disconnected}
-                  minimumTrackTintColor={palette.accentStrong}
-                  maximumTrackTintColor={palette.border}
-                  thumbTintColor={palette.accentStrong}
-                  onSlidingStart={(value) => {
-                    slidingVolumeRef.current = true;
-                    setVolume(Math.round(value));
-                  }}
-                  onValueChange={(value) => {
-                    const rounded = Math.round(value);
-                    if (!slidingVolumeRef.current) return;
-                    setVolume(rounded);
-                    const ts = Date.now();
-                    if (ts - lastVolumeSentAt.current >= 90) {
-                      lastVolumeSentAt.current = ts;
-                      remote.setVolume(rounded);
-                    }
-                  }}
-                  onSlidingComplete={(value) => {
-                    const rounded = Math.round(value);
-                    slidingVolumeRef.current = false;
-                    setVolume(null);
-                    lastVolumeSentAt.current = Date.now();
+              <IconButton
+                icon={snapshot?.muted ? VolumeX : Volume1}
+                label={snapshot?.muted ? 'Unmute speaker' : 'Mute speaker'}
+                disabled={disconnected}
+                onPress={() => remote.setMute(!snapshot?.muted)}
+                palette={palette}
+                size={38}
+                iconSize={18}
+              />
+              <Slider
+                accessibilityLabel="Speaker volume"
+                accessibilityValue={{
+                  min: 0,
+                  max: 100,
+                  now: displayedVolume,
+                }}
+                style={{ flex: 1, height: 40 }}
+                minimumValue={0}
+                maximumValue={100}
+                step={1}
+                value={displayedVolume}
+                disabled={disconnected}
+                minimumTrackTintColor={palette.accentStrong}
+                maximumTrackTintColor={palette.border}
+                thumbTintColor={palette.accentStrong}
+                onSlidingStart={(value) => {
+                  slidingVolumeRef.current = true;
+                  setVolume(Math.round(value));
+                }}
+                onValueChange={(value) => {
+                  const rounded = Math.round(value);
+                  if (!slidingVolumeRef.current) return;
+                  setVolume(rounded);
+                  const ts = Date.now();
+                  if (ts - lastVolumeSentAt.current >= 90) {
+                    lastVolumeSentAt.current = ts;
                     remote.setVolume(rounded);
-                  }}
-                />
-                <Volume2
-                  color={palette.muted}
-                  size={17}
-                  strokeWidth={1.7}
-                  style={{ marginRight: 6 }}
-                />
-              </View>
+                  }
+                }}
+                onSlidingComplete={(value) => {
+                  const rounded = Math.round(value);
+                  slidingVolumeRef.current = false;
+                  setVolume(null);
+                  lastVolumeSentAt.current = Date.now();
+                  remote.setVolume(rounded);
+                }}
+              />
+              <Volume2
+                color={palette.muted}
+                size={17}
+                strokeWidth={1.7}
+                style={{ marginRight: 8 }}
+              />
             </View>
 
             <View

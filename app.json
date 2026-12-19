@@ -10,6 +10,11 @@
     "platforms": ["android"],
     "android": {
       "package": "com.stone.sonosremote",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon-foreground.png",
+        "monochromeImage": "./assets/icon-monochrome.png",
+        "backgroundColor": "#FFFFFF"
+      },
       "permissions": ["android.permission.ACCESS_LOCAL_NETWORK"],
       "blockedPermissions": [
         "android.permission.SYSTEM_ALERT_WINDOW",

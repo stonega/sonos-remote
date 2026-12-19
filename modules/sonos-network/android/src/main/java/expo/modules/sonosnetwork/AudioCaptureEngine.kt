@@ -54,6 +54,7 @@ class AudioCaptureEngine(
 
   private val running = AtomicBoolean(false)
   private val subscribers = CopyOnWriteArrayList<ArrayBlockingQueue<ByteArray>>()
+  private val recordLock = Any()
   @Volatile private var projection: MediaProjection? = null
   @Volatile private var audioRecord: AudioRecord? = null
   @Volatile private var worker: Thread? = null
@@ -85,18 +86,45 @@ class AudioCaptureEngine(
   }
 
   @SuppressLint("MissingPermission")
-  fun start(mediaProjection: MediaProjection) {
+  fun start(
+    mediaProjection: MediaProjection,
+    excludedUid: Int? = null,
+  ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
       error("System audio casting requires Android 10 or newer.")
     }
     stop()
 
     mediaProjection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
-    val config = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
+    val record = try {
+      createAudioRecord(mediaProjection, excludedUid)
+    } catch (err: Throwable) {
+      runCatching { mediaProjection.unregisterCallback(projectionCallback) }
+      runCatching { mediaProjection.stop() }
+      throw err
+    }
+
+    synchronized(recordLock) {
+      projection = mediaProjection
+      audioRecord = record
+      running.set(true)
+      startReaderThread(record)
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun createAudioRecord(
+    mediaProjection: MediaProjection,
+    excludedUid: Int?,
+  ): AudioRecord {
+    val configBuilder = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
       .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
       .addMatchingUsage(AudioAttributes.USAGE_GAME)
       .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-      .build()
+    if (excludedUid != null) {
+      configBuilder.excludeUid(excludedUid)
+    }
+    val config = configBuilder.build()
 
     val format = AudioFormat.Builder()
       .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -118,27 +146,25 @@ class AudioCaptureEngine(
 
     if (record.state != AudioRecord.STATE_INITIALIZED) {
       record.release()
-      mediaProjection.unregisterCallback(projectionCallback)
-      mediaProjection.stop()
       error("Could not initialize Android audio playback capture.")
     }
+    return record
+  }
 
-    projection = mediaProjection
-    audioRecord = record
-    running.set(true)
+  private fun startReaderThread(record: AudioRecord) {
     record.startRecording()
-
     val thread = Thread({
       runCatching {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val buffer = ByteArray(CHUNK_BYTES)
         val silence = ByteArray(CHUNK_BYTES)
-        while (running.get()) {
+        while (running.get() && audioRecord === record) {
           val read = try {
             record.read(buffer, 0, buffer.size)
           } catch (_: Throwable) {
             -1
           }
+          if (audioRecord !== record) break
           val payload = when {
             read > 0 -> buffer.copyOf(read)
             read == 0 -> {
@@ -168,22 +194,24 @@ class AudioCaptureEngine(
 
   fun stop() {
     running.set(false)
-    val currentWorker = worker
-    worker = null
-    currentWorker?.interrupt()
+    synchronized(recordLock) {
+      val currentWorker = worker
+      worker = null
+      currentWorker?.interrupt()
 
-    val currentRecord = audioRecord
-    audioRecord = null
-    if (currentRecord != null) {
-      runCatching { currentRecord.stop() }
-      runCatching { currentRecord.release() }
-    }
+      val currentRecord = audioRecord
+      audioRecord = null
+      if (currentRecord != null) {
+        runCatching { currentRecord.stop() }
+        runCatching { currentRecord.release() }
+      }
 
-    val currentProjection = projection
-    projection = null
-    if (currentProjection != null) {
-      runCatching { currentProjection.unregisterCallback(projectionCallback) }
-      runCatching { currentProjection.stop() }
+      val currentProjection = projection
+      projection = null
+      if (currentProjection != null) {
+        runCatching { currentProjection.unregisterCallback(projectionCallback) }
+        runCatching { currentProjection.stop() }
+      }
     }
 
     // Wake blocked HTTP writers with a zero-length sentinel so they close promptly.

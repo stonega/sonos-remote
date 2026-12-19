@@ -38,7 +38,6 @@ class SonosNetworkModule : Module() {
 
   private var pendingCastPromise: Promise? = null
   private var pendingCastLabel: String = "Casting phone audio to Sonos"
-  private var pendingCastAirPlayHost: String? = null
 
   override fun definition() = ModuleDefinition {
     Name("SonosNetwork")
@@ -269,7 +268,6 @@ class SonosNetworkModule : Module() {
       pendingCastPromise?.reject("E_CANCELLED", "Replaced by a newer cast request.", null)
       pendingCastPromise = promise
       pendingCastLabel = label.ifBlank { "Casting phone audio to Sonos" }
-      pendingCastAirPlayHost = null
 
       val projectionManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
       val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -286,84 +284,62 @@ class SonosNetworkModule : Module() {
           promise.reject("E_CAST_START", error.message ?: "Could not open Android capture prompt.", error)
         }
       }
-    }
-
-    AsyncFunction("startAirPlayLiveCast") { host: String, label: String, promise: Promise ->
-      val context = appContext.reactContext
-      val activity = appContext.currentActivity
-      if (context == null || activity == null) {
-        promise.reject("E_ACTIVITY", "Open Sonos Remote in the foreground to start AirPlay casting.", null)
-        return@AsyncFunction
-      }
-      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-        promise.reject("E_UNSUPPORTED", "System audio casting requires Android 10 or newer.", null)
-        return@AsyncFunction
-      }
-      if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-        promise.reject("E_PERMISSION", "Allow audio capture permission to cast phone audio.", null)
-        return@AsyncFunction
-      }
-      if (LocalMediaServer.resolveLanIpv4(context) == null) {
-        promise.reject("E_NETWORK", "Connect your phone to the same home Wi-Fi as Sonos.", null)
-        return@AsyncFunction
-      }
-      val cleanHost = host.trim()
-      if (cleanHost.isEmpty()) {
-        promise.reject("E_HOST", "Connect a Sonos speaker before starting AirPlay.", null)
-        return@AsyncFunction
-      }
-      pendingCastPromise?.reject("E_CANCELLED", "Replaced by a newer cast request.", null)
-      pendingCastPromise = promise
-      pendingCastLabel = label.ifBlank { "AirPlay 2 · Phone audio" }
-      pendingCastAirPlayHost = cleanHost
-
-      val projectionManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-      val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        projectionManager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-      } else {
-        projectionManager.createScreenCaptureIntent()
-      }
-      activity.runOnUiThread {
-        try {
-          @Suppress("DEPRECATION")
-          activity.startActivityForResult(intent, REQUEST_MEDIA_PROJECTION)
-        } catch (error: Throwable) {
-          pendingCastPromise = null
-          pendingCastAirPlayHost = null
-          promise.reject("E_CAST_START", error.message ?: "Could not open Android capture prompt.", error)
-        }
-      }
-    }
-
-    AsyncFunction("playLocalAirPlay") { host: String, tracks: List<Map<String, Any?>>, startIndex: Int, label: String ->
-      val context = appContext.reactContext ?: error("Android context is unavailable.")
-      val entries = tracks.mapNotNull { item ->
-        val id = (item["id"] as? String)?.toLongOrNull() ?: return@mapNotNull null
-        AirPlayQueueEntry(
-          id = id,
-          title = (item["title"] as? String).orEmpty().ifBlank { "Untitled" },
-          artist = (item["artist"] as? String).orEmpty(),
-          album = (item["album"] as? String).orEmpty(),
-          durationSec = ((item["duration"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L),
-        )
-      }
-      SonosCastController.playLocalAirPlay(
-        context = context,
-        host = host.trim(),
-        entries = entries,
-        startIndex = startIndex,
-        label = label.ifBlank { "AirPlay 2 · Local music" },
-      )
-    }
-
-    AsyncFunction("stopAirPlay") {
-      val context = appContext.reactContext ?: error("Android context is unavailable.")
-      SonosCastController.stopAirPlay(context)
     }
 
     AsyncFunction("stopLiveAudioCast") {
       val context = appContext.reactContext ?: error("Android context is unavailable.")
       SonosCastController.stopLiveCast(context)
+    }
+
+    AsyncFunction("startWebAudioCast") { label: String ->
+      val context = appContext.reactContext ?: error("Android context is unavailable.")
+      SonosCastController.startWebAudioCast(context, label.ifBlank { "Casting YouTube / Web audio to Sonos" })
+    }
+
+    AsyncFunction("stopWebAudioCast") {
+      val context = appContext.reactContext ?: error("Android context is unavailable.")
+      SonosCastController.stopWebAudioCast(context)
+    }
+
+    AsyncFunction("loadWebUrl") { url: String ->
+      val context = appContext.reactContext ?: error("Android context is unavailable.")
+      WebAudioCastManager.loadUrl(context, url)
+      WebAudioCastManager.stateMap()
+    }
+
+    AsyncFunction("webGoBack") {
+      WebAudioCastManager.goBack()
+      WebAudioCastManager.stateMap()
+    }
+
+    AsyncFunction("webGoForward") {
+      WebAudioCastManager.goForward()
+      WebAudioCastManager.stateMap()
+    }
+
+    AsyncFunction("webReload") {
+      WebAudioCastManager.reload()
+      WebAudioCastManager.stateMap()
+    }
+
+    AsyncFunction("webControlTransport") { action: String ->
+      WebAudioCastManager.controlTransport(action)
+      WebAudioCastManager.stateMap()
+    }
+
+    AsyncFunction("webSeek") { seconds: Double ->
+      WebAudioCastManager.seekTo(seconds)
+      WebAudioCastManager.stateMap()
+    }
+
+    AsyncFunction("getWebCastState") {
+      WebAudioCastManager.stateMap()
+    }
+
+    View(SonosWebCastView::class) {
+      Prop("initialUrl") { view: SonosWebCastView, url: String ->
+        view.setInitialUrl(url)
+      }
     }
 
     AsyncFunction("stopMediaService") {
@@ -429,7 +405,6 @@ class SonosNetworkModule : Module() {
         resultCode = payload.resultCode,
         data = data,
         label = pendingCastLabel,
-        airPlayHost = pendingCastAirPlayHost,
       ) { result ->
         result.fold(
           onSuccess = { status -> promise.resolve(status) },

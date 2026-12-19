@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState } from 'react-native';
-import type { LocalAudioTrack, LocalMediaStatus } from '../../modules/sonos-network';
+import type { LocalAudioTrack, LocalMediaStatus, WebCastState } from '../../modules/sonos-network';
 import { message } from '../player/useRemote';
 import type { SonosClient } from '../sonos/client';
 import type { PlayerSnapshot, Speaker } from '../sonos/types';
@@ -8,35 +9,52 @@ import { toPlayableTrack } from './library';
 import {
   getArtworkPreviewBaseUrl,
   getLocalMediaStatus,
-  playLocalAirPlay,
+  getWebCastState,
+  loadWebUrl,
   scanLocalMusic,
-  startAirPlayLiveCast,
   startLiveAudioCast,
   startLocalMediaServer,
-  stopAirPlay,
+  startWebAudioCast,
   stopLiveAudioCast,
   stopLocalMediaService,
+  stopWebAudioCast,
   supportsLiveAudioCast,
+  webControlTransport,
+  webGoBack,
+  webGoForward,
+  webReload,
+  webSeek,
 } from './media';
 
-export type PhoneTransportMode = 'upnp' | 'airplay';
+const WEB_URL_STORAGE_KEY = 'sonos-remote.web-url.v1';
 
 const IDLE_STATUS: LocalMediaStatus = {
   running: false,
   casting: false,
-  airplayActive: false,
-  transport: 'idle',
-  airplayTrackTitle: '',
+  webCasting: false,
   mode: 'idle',
   baseUrl: '',
   streamUrl: '',
+  webStreamUrl: '',
+  liveArtUrl: '',
   listeners: 0,
   captureSupported: supportsLiveAudioCast(),
 };
 
-function speakerHost(speaker: Speaker): string {
-  return new URL(speaker.origin).hostname;
-}
+const IDLE_WEB_STATE: WebCastState = {
+  casting: false,
+  url: 'https://m.youtube.com',
+  title: '',
+  artist: '',
+  artwork: '',
+  playing: false,
+  position: 0,
+  duration: 0,
+  updatedAt: 0,
+  canGoBack: false,
+  canGoForward: false,
+  hasAudio: false,
+};
 
 export function useLocalAudio({
   speaker,
@@ -48,14 +66,46 @@ export function useLocalAudio({
   runAsync: (operation: (client: SonosClient) => Promise<void>) => Promise<void>;
 }) {
   const [status, setStatus] = useState<LocalMediaStatus>(IDLE_STATUS);
-  const [transportMode, setTransportMode] = useState<PhoneTransportMode>('airplay');
   const [artworkBaseUrl, setArtworkBaseUrl] = useState('');
   const [tracks, setTracks] = useState<LocalAudioTrack[]>([]);
   const [scanned, setScanned] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [webState, setWebState] = useState<WebCastState>(IDLE_WEB_STATE);
+  const [webInitialUrl, setWebInitialUrl] = useState('https://m.youtube.com');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const syncWebState = useCallback(async () => {
+    try {
+      setWebState(await getWebCastState());
+    } catch {
+      // Ignore transient bridge errors while app transitions state.
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    AsyncStorage.getItem(WEB_URL_STORAGE_KEY)
+      .then((savedUrl) => {
+        if (!cancelled && savedUrl && /^https?:\/\//i.test(savedUrl)) {
+          setWebInitialUrl(savedUrl);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const liveCastMeta = useMemo(() => {
+    if (!status.webCasting) return null;
+    return {
+      title: webState.title || 'YouTube · Web Audio',
+      artist: webState.artist || 'Web audio · Phone muted',
+      artwork: webState.artwork || null,
+    };
+  }, [status.webCasting, webState.artist, webState.artwork, webState.title]);
 
   const syncStatus = useCallback(async () => {
     try {
@@ -67,11 +117,42 @@ export function useLocalAudio({
 
   useEffect(() => {
     void syncStatus();
+    void syncWebState();
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void syncStatus();
+      if (state === 'active') {
+        void syncStatus();
+        void syncWebState();
+      }
     });
-    return () => sub.remove();
-  }, [syncStatus]);
+    return () => {
+      sub.remove();
+    };
+  }, [syncStatus, syncWebState]);
+
+  useEffect(() => {
+    if (!status.webCasting) return;
+    let active = AppState.currentState === 'active';
+    const interval = setInterval(() => {
+      if (!active) return;
+      void syncWebState();
+    }, 1500);
+    const sub = AppState.addEventListener('change', (state) => {
+      active = state === 'active';
+      if (active) {
+        void syncWebState();
+      }
+    });
+    return () => {
+      clearInterval(interval);
+      sub.remove();
+    };
+  }, [status.webCasting, syncWebState]);
+
+  useEffect(() => {
+    if (webState.url && /^https?:\/\//i.test(webState.url)) {
+      void AsyncStorage.setItem(WEB_URL_STORAGE_KEY, webState.url).catch(() => undefined);
+    }
+  }, [webState.url]);
 
   useEffect(() => {
     if (!notice) return;
@@ -107,18 +188,11 @@ export function useLocalAudio({
       setBusy(true);
       setError(null);
       try {
-        if (transportMode === 'airplay') {
-          const host = speakerHost(speaker);
-          const nextStatus = await playLocalAirPlay(host, list, startIndex, speaker.name);
-          setStatus(nextStatus);
-          setNotice(`AirPlay 2 · ${list[startIndex]?.title ?? 'local music'}`);
-          return true;
-        }
         const nextStatus = await startLocalMediaServer(speaker.name);
         setStatus(nextStatus);
         const playable = list.map((item) => toPlayableTrack(item, nextStatus.baseUrl));
         await runAsync((client) => client.playQueue(playable, startIndex));
-        setNotice(`UPnP · ${list[startIndex]?.title ?? 'local music'}`);
+        setNotice(`Playing ${list[startIndex]?.title ?? 'local music'}`);
         return true;
       } catch (err) {
         setError(message(err));
@@ -127,7 +201,7 @@ export function useLocalAudio({
         setBusy(false);
       }
     },
-    [runAsync, speaker, transportMode],
+    [runAsync, speaker],
   );
 
   const enqueueTrack = useCallback(
@@ -163,13 +237,6 @@ export function useLocalAudio({
     setBusy(true);
     setError(null);
     try {
-      if (transportMode === 'airplay') {
-        const host = speakerHost(speaker);
-        const nextStatus = await startAirPlayLiveCast(host, speaker.name);
-        setStatus(nextStatus);
-        setNotice('Casting phone audio via AirPlay 2');
-        return true;
-      }
       const nextStatus = await startLiveAudioCast(speaker.name);
       setStatus(nextStatus);
       if (!nextStatus.streamUrl) {
@@ -178,7 +245,7 @@ export function useLocalAudio({
       await runAsync((client) =>
         client.playLiveStream(nextStatus.streamUrl, 'Phone Audio', 'YouTube & Apps'),
       );
-      setNotice('Casting phone audio via UPnP');
+      setNotice('Casting phone audio to Sonos');
       return true;
     } catch (err) {
       const text = message(err);
@@ -191,7 +258,7 @@ export function useLocalAudio({
     } finally {
       setBusy(false);
     }
-  }, [runAsync, speaker, syncStatus, transportMode]);
+  }, [runAsync, speaker, syncStatus]);
 
   const stopCast = useCallback(async () => {
     setBusy(true);
@@ -211,14 +278,127 @@ export function useLocalAudio({
     }
   }, [runAsync, snapshot?.trackUri, speaker, status.streamUrl]);
 
+  const startWebCast = useCallback(async () => {
+    if (!speaker) {
+      setError('Connect a Sonos speaker first.');
+      return false;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const latestWeb = await getWebCastState().catch(() => webState);
+      setWebState(latestWeb);
+      const nextStatus = await startWebAudioCast(speaker.name);
+      setStatus(nextStatus);
+      if (!nextStatus.webStreamUrl) {
+        throw new Error('Could not start the built-in web audio stream.');
+      }
+      // Prefer phone-hosted LAN artwork so Sonos never needs direct access to YouTube/external hosts.
+      const artwork =
+        nextStatus.liveArtUrl ||
+        (latestWeb.artwork.startsWith('https://') ? latestWeb.artwork : null);
+      await runAsync((client) =>
+        client.playLiveStream(
+          nextStatus.webStreamUrl,
+          latestWeb.title || 'YouTube',
+          latestWeb.artist || 'Web audio',
+          artwork,
+        ),
+      );
+      setWebState((prev) => ({ ...prev, casting: true }));
+      setNotice('Web audio on Sonos · Phone muted');
+      return true;
+    } catch (err) {
+      await stopWebAudioCast().catch(() => undefined);
+      await syncStatus();
+      setError(message(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }, [runAsync, speaker, syncStatus, webState]);
+
+  const stopWebCast = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const currentWebStream = status.webStreamUrl;
+      const nextStatus = await stopWebAudioCast();
+      setStatus(nextStatus);
+      setWebState((prev) => ({ ...prev, casting: false, playing: false }));
+      if (speaker && currentWebStream && snapshot?.trackUri === currentWebStream) {
+        await runAsync((client) => client.transport('Stop')).catch(() => undefined);
+      }
+      setNotice('Stopped web audio cast');
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [runAsync, snapshot?.trackUri, speaker, status.webStreamUrl]);
+
+  const navigateWeb = useCallback(async (url: string) => {
+    try {
+      setWebState(await loadWebUrl(url));
+    } catch (err) {
+      setError(message(err));
+    }
+  }, []);
+
+  const goBackWeb = useCallback(async () => {
+    try {
+      setWebState(await webGoBack());
+    } catch {
+      // Ignore navigation errors.
+    }
+  }, []);
+
+  const goForwardWeb = useCallback(async () => {
+    try {
+      setWebState(await webGoForward());
+    } catch {
+      // Ignore navigation errors.
+    }
+  }, []);
+
+  const reloadWeb = useCallback(async () => {
+    try {
+      setWebState(await webReload());
+    } catch {
+      // Ignore navigation errors.
+    }
+  }, []);
+
+  const webTransport = useCallback(async (action: 'Play' | 'Pause' | 'Next' | 'Previous') => {
+    const now = Date.now();
+    setWebState((prev) => ({
+      ...prev,
+      playing: action === 'Play' ? true : action === 'Pause' ? false : prev.playing,
+      position: action === 'Next' || action === 'Previous' ? 0 : prev.position,
+      updatedAt: now,
+    }));
+    try {
+      setWebState(await webControlTransport(action));
+    } catch {
+      // Ignore transient bridge errors.
+    }
+  }, []);
+
+  const webSeekTo = useCallback(async (seconds: number) => {
+    const target = Math.max(0, seconds);
+    setWebState((prev) => ({ ...prev, position: target, updatedAt: Date.now() }));
+    try {
+      setWebState(await webSeek(target));
+    } catch {
+      // Ignore transient bridge errors.
+    }
+  }, []);
+
   const stopService = useCallback(async () => {
     setBusy(true);
     setError(null);
     try {
       const currentBase = status.baseUrl;
-      if (status.airplayActive) {
-        await stopAirPlay().catch(() => undefined);
-      }
       await stopLocalMediaService();
       await syncStatus();
       if (speaker && currentBase && snapshot?.trackUri.startsWith(currentBase)) {
@@ -230,25 +410,35 @@ export function useLocalAudio({
     } finally {
       setBusy(false);
     }
-  }, [runAsync, snapshot?.trackUri, speaker, status.airplayActive, status.baseUrl, syncStatus]);
+  }, [runAsync, snapshot?.trackUri, speaker, status.baseUrl, syncStatus]);
 
   return {
     status,
-    transportMode,
-    setTransportMode,
     artworkBaseUrl,
     tracks,
     scanned,
     scanning,
+    webState,
+    webInitialUrl,
+    liveCastMeta,
     busy,
     error,
     notice,
     clearError: () => setError(null),
     loadLibrary,
+    syncWebState,
     playTracks,
     enqueueTrack,
     startCast,
     stopCast,
+    startWebCast,
+    stopWebCast,
+    navigateWeb,
+    goBackWeb,
+    goForwardWeb,
+    reloadWeb,
+    webTransport,
+    webSeekTo,
     stopService,
   };
 }

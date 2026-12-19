@@ -16,31 +16,15 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-data class AirPlayQueueEntry(
-  val id: Long,
-  val title: String,
-  val artist: String,
-  val album: String,
-  val durationSec: Long,
-)
-
 object SonosCastController {
-  private val ioExecutor = Executors.newSingleThreadExecutor()
   @Volatile private var server: LocalMediaServer? = null
   @Volatile private var capture: AudioCaptureEngine? = null
-  @Volatile private var airplayClient: AirPlay2Client? = null
-  @Volatile private var airplayQueue: List<AirPlayQueueEntry> = emptyList()
-  @Volatile private var airplayQueueIndex: Int = 0
-  @Volatile private var airplayHost: String = ""
-  @Volatile private var airplayTrackTitle: String = ""
   @Volatile private var mediaNotification: MediaNotificationManager? = null
   @Volatile private var serviceRunning = false
   @Volatile private var pendingResultCode: Int = Activity.RESULT_CANCELED
   @Volatile private var pendingResultData: Intent? = null
-  @Volatile private var pendingAirPlayHost: String? = null
   @Volatile private var pendingFuture: CompletableFuture<Map<String, Any>>? = null
   @Volatile private var activeMode: String = "idle"
   @Volatile private var activeLabel: String = ""
@@ -61,6 +45,9 @@ object SonosCastController {
     if (server == null) {
       server = LocalMediaServer(appContext, capture!!)
     }
+    WebAudioCastManager.onMetadataChanged = { artworkJpeg ->
+      server?.setLiveArtwork(artworkJpeg)
+    }
     if (mediaNotification == null) {
       mediaNotification = MediaNotificationManager(
         context = appContext,
@@ -70,7 +57,10 @@ object SonosCastController {
           }
         },
         onStopRequested = {
-          if (server?.isRunning != true && capture?.isRunning != true) {
+          if (server?.isRunning != true &&
+            capture?.isRunning != true &&
+            !WebAudioCastManager.isCasting
+          ) {
             clearMediaNotification(appContext)
           }
         },
@@ -104,7 +94,6 @@ object SonosCastController {
     resultCode: Int,
     data: Intent,
     label: String,
-    airPlayHost: String? = null,
     onResult: (Result<Map<String, Any>>) -> Unit,
   ) {
     ensureInitialized(context)
@@ -122,7 +111,6 @@ object SonosCastController {
       pendingFuture = future
       pendingResultCode = resultCode
       pendingResultData = data
-      pendingAirPlayHost = airPlayHost?.takeIf { it.isNotBlank() }
       activeLabel = label
     }
     val intent = Intent(context.applicationContext, SonosCastService::class.java).apply {
@@ -136,125 +124,9 @@ object SonosCastController {
     }
   }
 
-  fun playLocalAirPlay(
-    context: Context,
-    host: String,
-    entries: List<AirPlayQueueEntry>,
-    startIndex: Int,
-    label: String,
-  ): Map<String, Any> {
-    if (entries.isEmpty()) error("Choose at least one track to play.")
-    ensureInitialized(context)
-    val localIp = LocalMediaServer.resolveLanIpv4(context)
-      ?: error("Connect your phone to the same home Wi-Fi as Sonos.")
-    val safeIndex = startIndex.coerceIn(0, entries.lastIndex)
-
-    // Ensure foreground service keeps process + Wi-Fi alive during background AirPlay streaming.
-    val intent = Intent(context.applicationContext, SonosCastService::class.java).apply {
-      action = SonosCastService.ACTION_START_MEDIA_CONTROLS
-      putExtra(SonosCastService.EXTRA_LABEL, label)
-    }
-    runCatching { ContextCompat.startForegroundService(context.applicationContext, intent) }
-
-    stopAirPlayInternal()
-    capture?.stop()
-    airplayHost = host
-    airplayQueue = entries
-    airplayQueueIndex = safeIndex
-    activeLabel = label
-
-    startAirPlayTrackAt(context.applicationContext, host, localIp, safeIndex)
-    activeMode = "airplay-local"
-    if (serviceRunning) refreshNotification(context.applicationContext)
-    return status()
-  }
-
-  private fun startAirPlayTrackAt(
-    appContext: Context,
-    host: String,
-    localIp: String,
-    index: Int,
-  ) {
-    val queue = airplayQueue
-    if (index !in queue.indices) return
-    val entry = queue[index]
-    airplayQueueIndex = index
-    airplayTrackTitle = entry.title
-
-    val decoder = LocalAudioDecoder(appContext, LocalLibraryScanner.trackUri(entry.id))
-    val art = runCatching { LocalLibraryScanner.loadArtworkJpeg(appContext, entry.id) }.getOrNull()
-    val client = AirPlay2Client(remoteHost = host, remotePort = 7000, localHost = localIp)
-    try {
-      client.connect()
-      airplayClient = client
-      client.startStreaming(
-        source = decoder,
-        title = entry.title,
-        artist = entry.artist,
-        album = entry.album,
-        artworkJpeg = art,
-        durationSec = entry.durationSec,
-      ) {
-        val nextIndex = index + 1
-        if (airplayClient === client && nextIndex in airplayQueue.indices) {
-          ioExecutor.execute {
-            runCatching {
-              if (airplayClient === client) {
-                client.stop()
-                airplayClient = null
-                startAirPlayTrackAt(appContext, host, localIp, nextIndex)
-              }
-            }
-          }
-        } else if (airplayClient === client) {
-          ioExecutor.execute {
-            runCatching { client.stop() }
-            if (airplayClient === client) {
-              airplayClient = null
-              airplayTrackTitle = ""
-              if (activeMode == "airplay-local") activeMode = "idle"
-            }
-          }
-        }
-      }
-    } catch (error: Throwable) {
-      runCatching { decoder.close() }
-      runCatching { client.stop() }
-      if (airplayClient === client) airplayClient = null
-      throw error
-    }
-  }
-
-  private fun stopAirPlayInternal() {
-    val existing = airplayClient
-    airplayClient = null
-    airplayQueue = emptyList()
-    airplayTrackTitle = ""
-    if (existing != null) {
-      runCatching { existing.stop() }
-    }
-  }
-
-  fun stopAirPlay(context: Context): Map<String, Any> {
-    stopAirPlayInternal()
-    if (activeMode.startsWith("airplay")) {
-      capture?.stop()
-      activeMode = if (server?.isRunning == true) "local" else "idle"
-    }
-    if (server?.isRunning == true || mediaNotification?.hasState == true) {
-      if (serviceRunning) refreshNotification(context.applicationContext)
-    } else {
-      stopAll(context)
-    }
-    return status()
-  }
-
   fun stopLiveCast(context: Context): Map<String, Any> {
-    if (activeMode == "airplay-cast") {
-      stopAirPlayInternal()
-    }
     capture?.stop()
-    if (activeMode == "cast" || activeMode == "airplay-cast") {
+    if (activeMode == "cast") {
       activeMode = if (server?.isRunning == true) "local" else "idle"
     }
     if (server?.isRunning == true || mediaNotification?.hasState == true) {
@@ -268,8 +140,33 @@ object SonosCastController {
     return status()
   }
 
+  fun startWebAudioCast(context: Context, label: String): Map<String, Any> {
+    ensureInitialized(context)
+    capture?.stop()
+    WebAudioCastManager.setCasting(context, enabled = true, pauseOnStop = false)
+    // Fetch YouTube/web artwork on the phone so Sonos can load it from local LAN without external internet access.
+    val artJpeg = runCatching { WebAudioCastManager.fetchCurrentArtworkJpeg() }.getOrNull()
+    server?.setLiveArtwork(artJpeg)
+    val result = startLocalMedia(context, label.ifBlank { "Casting web audio to Sonos" })
+    activeMode = "web-cast"
+    return result
+  }
+
+  fun stopWebAudioCast(context: Context): Map<String, Any> {
+    WebAudioCastManager.setCasting(context, enabled = false, pauseOnStop = true)
+    if (activeMode == "web-cast") {
+      activeMode = if (server?.isRunning == true) "local" else "idle"
+    }
+    if (server?.isRunning == true || mediaNotification?.hasState == true) {
+      if (serviceRunning) refreshNotification(context.applicationContext)
+    } else {
+      stopAll(context)
+    }
+    return status()
+  }
+
   fun stopAll(context: Context) {
-    stopAirPlayInternal()
+    WebAudioCastManager.stopAll()
     capture?.stop()
     server?.stop()
     mediaNotification?.clear()
@@ -278,7 +175,6 @@ object SonosCastController {
     synchronized(this) {
       pendingResultData = null
       pendingResultCode = Activity.RESULT_CANCELED
-      pendingAirPlayHost = null
     }
     context.applicationContext.stopService(Intent(context.applicationContext, SonosCastService::class.java))
   }
@@ -305,7 +201,10 @@ object SonosCastController {
   fun clearMediaNotification(context: Context) {
     val appContext = context.applicationContext
     mediaNotification?.clear()
-    if (server?.isRunning != true && capture?.isRunning != true) {
+    if (server?.isRunning != true &&
+      capture?.isRunning != true &&
+      !WebAudioCastManager.isCasting
+    ) {
       appContext.stopService(Intent(appContext, SonosCastService::class.java))
     } else if (serviceRunning) {
       refreshNotification(appContext)
@@ -319,30 +218,34 @@ object SonosCastController {
   fun status(): Map<String, Any> {
     val srv = server
     val cap = capture
-    val ap = airplayClient
-    val airplayActive = ap?.isRunning == true
-    val running = srv?.isRunning == true || airplayActive
+    val webCasting = WebAudioCastManager.isCasting
+    val running = srv?.isRunning == true || webCasting
     val casting = cap?.isRunning == true
     val baseUrl = if (srv?.isRunning == true) runCatching { srv.baseUrl() }.getOrDefault("") else ""
-    val streamUrl = if (srv?.isRunning == true && casting && !airplayActive) {
+    val streamUrl = if (srv?.isRunning == true && casting) {
       runCatching { srv.liveStreamUrl() }.getOrDefault("")
     } else {
       ""
     }
-    val transport = when {
-      airplayActive -> "airplay"
-      srv?.isRunning == true -> "upnp"
-      else -> "idle"
+    val webStreamUrl = if (srv?.isRunning == true && webCasting) {
+      runCatching { srv.webStreamUrl() }.getOrDefault("")
+    } else {
+      ""
+    }
+    val liveArtUrl = if (srv?.isRunning == true && (casting || webCasting)) {
+      runCatching { srv.liveArtworkUrl() }.getOrDefault("")
+    } else {
+      ""
     }
     return mapOf(
       "running" to running,
       "casting" to casting,
-      "airplayActive" to airplayActive,
-      "transport" to transport,
-      "airplayTrackTitle" to airplayTrackTitle,
-      "mode" to if (casting) "cast" else if (running) "local" else "idle",
+      "webCasting" to webCasting,
+      "mode" to if (casting) "cast" else if (webCasting) "web" else if (running) "local" else "idle",
       "baseUrl" to baseUrl,
       "streamUrl" to streamUrl,
+      "webStreamUrl" to webStreamUrl,
+      "liveArtUrl" to liveArtUrl,
       "listeners" to (cap?.listenerCount ?: 0),
       "captureSupported" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q),
     )
@@ -401,7 +304,6 @@ object SonosCastController {
   internal fun handleStartLocal(service: SonosCastService) {
     try {
       ensureInitialized(service)
-      stopAirPlayInternal()
       server!!.start()
       if (!capture!!.isRunning) {
         activeMode = "local"
@@ -416,12 +318,10 @@ object SonosCastController {
   internal fun handleStartCast(service: SonosCastService) {
     try {
       ensureInitialized(service)
-      val (data, targetAirPlayHost) = synchronized(this) {
+      val data = synchronized(this) {
         val d = pendingResultData
-        val h = pendingAirPlayHost
         pendingResultData = null
-        pendingAirPlayHost = null
-        d to h
+        d
       }
       if (data == null) error("Missing screen/audio capture permission grant.")
       val code = pendingResultCode
@@ -429,45 +329,13 @@ object SonosCastController {
       val projection = manager.getMediaProjection(code, data)
         ?: error("Android denied media projection session.")
 
-      if (targetAirPlayHost != null) {
-        val localIp = LocalMediaServer.resolveLanIpv4(service)
-          ?: error("Connect your phone to the same home Wi-Fi as Sonos.")
-        stopAirPlayInternal()
-        capture!!.start(projection)
-        // Perform AirPlay 2 TCP/SRP-6a handshake off the Android Main Thread.
-        ioExecutor.execute {
-          try {
-            val client = AirPlay2Client(remoteHost = targetAirPlayHost, remotePort = 7000, localHost = localIp)
-            client.connect()
-            airplayClient = client
-            airplayHost = targetAirPlayHost
-            airplayTrackTitle = "Phone Audio (AirPlay 2)"
-            val source = LiveCaptureAirPlaySource(capture!!)
-            client.startStreaming(
-              source = source,
-              title = "Phone Audio",
-              artist = "AirPlay 2 · Live",
-              album = "Sonos Remote",
-            )
-            activeMode = "airplay-cast"
-            refreshNotification(service)
-            completePending(status())
-          } catch (error: Throwable) {
-            stopAirPlayInternal()
-            capture?.stop()
-            completePendingError(error)
-          }
-        }
-      } else {
-        stopAirPlayInternal()
-        server!!.start()
-        capture!!.start(projection)
-        activeMode = "cast"
-        refreshNotification(service)
-        completePending(status())
-      }
+      server!!.start()
+      server!!.setLiveArtwork(null)
+      capture!!.start(projection, excludedUid = service.applicationInfo.uid)
+      activeMode = "cast"
+      refreshNotification(service)
+      completePending(status())
     } catch (error: Throwable) {
-      stopAirPlayInternal()
       capture?.stop()
       completePendingError(error)
     }
@@ -479,7 +347,7 @@ object SonosCastController {
 
   internal fun onServiceDestroyed() {
     serviceRunning = false
-    stopAirPlayInternal()
+    WebAudioCastManager.stopAll()
     capture?.stop()
     server?.stop()
     mediaNotification?.clear()
@@ -562,7 +430,6 @@ class SonosCastService : Service() {
         val keepProjection = st["casting"] == true
         try {
           enterForeground("Sonos Remote", includeProjection = keepProjection)
-          if (st["airplayActive"] == true) acquireWifiLock()
         } catch (_: Throwable) {
           stopSelf()
         }

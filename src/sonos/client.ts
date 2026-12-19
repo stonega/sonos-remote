@@ -317,6 +317,7 @@ export class SonosClient {
     uri: string,
     title = 'Phone Audio',
     artist = 'Live from this phone',
+    artwork?: string | null,
   ): Promise<void> {
     return this.enqueueTransport(async () => {
       const validated = localStreamUri(uri);
@@ -324,7 +325,7 @@ export class SonosClient {
       await this.soap(this.coordinator, 'transport', 'SetAVTransportURI', {
         InstanceID: 0,
         CurrentURI: validated,
-        CurrentURIMetaData: liveStreamDidl(validated, title, artist, 'audio/wav'),
+        CurrentURIMetaData: liveStreamDidl(validated, title, artist, 'audio/wav', artwork),
       });
       await this.soap(this.coordinator, 'transport', 'Play', { InstanceID: 0, Speed: 1 });
     });

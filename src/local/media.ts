@@ -4,6 +4,7 @@ import {
   type LocalAudioTrack,
   type LocalMediaStatus,
   SonosNetwork,
+  type WebCastState,
 } from '../../modules/sonos-network';
 
 export { filterLocalTracks, toPlayableTrack } from './library';
@@ -97,47 +98,64 @@ export async function startLiveAudioCast(speakerName?: string): Promise<LocalMed
   return requireNative().startLiveAudioCast(label);
 }
 
-export async function startAirPlayLiveCast(
-  host: string,
-  speakerName?: string,
-): Promise<LocalMediaStatus> {
-  await ensureLiveCastPermissions();
-  const label = speakerName
-    ? `AirPlay 2 · Casting to ${speakerName}`
-    : 'AirPlay 2 · Casting phone audio';
-  return requireNative().startAirPlayLiveCast(host, label);
-}
-
-export async function playLocalAirPlay(
-  host: string,
-  tracks: LocalAudioTrack[],
-  startIndex: number,
-  speakerName?: string,
-): Promise<LocalMediaStatus> {
-  await ensureNotificationPermission();
-  const label = speakerName
-    ? `AirPlay 2 · Playing on ${speakerName}`
-    : 'AirPlay 2 · Playing local music';
-  return requireNative().playLocalAirPlay(
-    host,
-    tracks.map((t) => ({
-      id: t.id,
-      title: t.title,
-      artist: t.artist,
-      album: t.album,
-      duration: Math.round(t.duration),
-    })),
-    startIndex,
-    label,
-  );
-}
-
-export async function stopAirPlay(): Promise<LocalMediaStatus> {
-  return requireNative().stopAirPlay();
-}
-
 export async function stopLiveAudioCast(): Promise<LocalMediaStatus> {
   return requireNative().stopLiveAudioCast();
+}
+
+export async function startWebAudioCast(speakerName?: string): Promise<LocalMediaStatus> {
+  await ensureNotificationPermission();
+  const label = speakerName ? `Casting web audio to ${speakerName}` : 'Casting web audio to Sonos';
+  return requireNative().startWebAudioCast(label);
+}
+
+export async function stopWebAudioCast(): Promise<LocalMediaStatus> {
+  return requireNative().stopWebAudioCast();
+}
+
+export async function loadWebUrl(url: string): Promise<WebCastState> {
+  return requireNative().loadWebUrl(url);
+}
+
+export async function webGoBack(): Promise<WebCastState> {
+  return requireNative().webGoBack();
+}
+
+export async function webGoForward(): Promise<WebCastState> {
+  return requireNative().webGoForward();
+}
+
+export async function webReload(): Promise<WebCastState> {
+  return requireNative().webReload();
+}
+
+export async function webControlTransport(
+  action: 'Play' | 'Pause' | 'Next' | 'Previous',
+): Promise<WebCastState> {
+  return requireNative().webControlTransport(action);
+}
+
+export async function webSeek(seconds: number): Promise<WebCastState> {
+  return requireNative().webSeek(seconds);
+}
+
+export async function getWebCastState(): Promise<WebCastState> {
+  if (!SonosNetwork) {
+    return {
+      casting: false,
+      url: 'https://m.youtube.com',
+      title: '',
+      artist: '',
+      artwork: '',
+      playing: false,
+      position: 0,
+      duration: 0,
+      updatedAt: 0,
+      canGoBack: false,
+      canGoForward: false,
+      hasAudio: false,
+    };
+  }
+  return SonosNetwork.getWebCastState();
 }
 
 export async function stopLocalMediaService(): Promise<void> {
@@ -150,12 +168,12 @@ export async function getLocalMediaStatus(): Promise<LocalMediaStatus> {
     return {
       running: false,
       casting: false,
-      airplayActive: false,
-      transport: 'idle',
-      airplayTrackTitle: '',
+      webCasting: false,
       mode: 'idle',
       baseUrl: '',
       streamUrl: '',
+      webStreamUrl: '',
+      liveArtUrl: '',
       listeners: 0,
       captureSupported: false,
     };

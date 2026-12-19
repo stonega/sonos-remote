@@ -254,6 +254,7 @@ export function liveStreamDidl(
   title: string,
   artist = 'Phone Audio',
   mimeType = 'audio/wav',
+  artwork?: string | null,
 ): string {
   const validated = localStreamUri(uri);
   const isRadio = validated.startsWith('x-rincon-mp3radio://');
@@ -264,6 +265,19 @@ export function liveStreamDidl(
     mimeType === 'audio/wav'
       ? 'http-get:*:audio/wav:DLNA.ORG_PN=WAV;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000'
       : `http-get:*:${escapeXml(mimeType)}:*`;
+  let safeArtwork: string | null = null;
+  if (artwork) {
+    try {
+      const parsed = new URL(artwork);
+      if (parsed.protocol === 'https:') {
+        safeArtwork = parsed.toString();
+      } else if (parsed.protocol === 'http:') {
+        safeArtwork = localUrl(parsed.toString()).toString();
+      }
+    } catch {
+      safeArtwork = null;
+    }
+  }
   return (
     '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" ' +
     'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ' +
@@ -272,6 +286,7 @@ export function liveStreamDidl(
     '<item id="phone-live-cast" parentID="-1" restricted="true">' +
     `<dc:title>${escapeXml(title || 'Phone Audio')}</dc:title>` +
     `<dc:creator>${escapeXml(artist)}</dc:creator>` +
+    (safeArtwork ? `<upnp:albumArtURI>${escapeXml(safeArtwork)}</upnp:albumArtURI>` : '') +
     `<upnp:class>${itemClass}</upnp:class>` +
     `<res protocolInfo="${protocolInfo}">${escapeXml(validated)}</res>` +
     '</item></DIDL-Lite>'

@@ -6,6 +6,8 @@ import * as SystemUI from 'expo-system-ui';
 import {
   Cast,
   ChevronDown,
+  ChevronRight,
+  Globe,
   Monitor,
   Music,
   Pause,
@@ -37,6 +39,7 @@ import { LibrarySheet } from './ui/LibrarySheet';
 import { SettingsSheet } from './ui/SettingsSheet';
 import { SetupSheet } from './ui/SetupSheet';
 import { radius, themes } from './ui/theme';
+import { WebCastSheet } from './ui/WebCastSheet';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -71,6 +74,7 @@ function RemoteScreen() {
   const [setupOpen, setSetupOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [webCastOpen, setWebCastOpen] = useState(false);
   const [volume, setVolume] = useState<number | null>(null);
   const [position, setPosition] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -83,21 +87,61 @@ function RemoteScreen() {
     runAsync: remote.runAsync,
   });
   const snapshot = remote.snapshot;
-  const playing = snapshot?.state === 'PLAYING';
-  const centralAction = playing ? (supports(snapshot, 'Pause') ? 'Pause' : 'Stop') : 'Play';
+  const webCasting = localAudio.status.webCasting;
+  const playing = webCasting ? localAudio.webState.playing : snapshot?.state === 'PLAYING';
+  const centralAction = playing
+    ? webCasting || supports(snapshot, 'Pause')
+      ? 'Pause'
+      : 'Stop'
+    : 'Play';
   const disconnected = !remote.connected;
   const artSize = Math.round(Math.min(width - 64, Math.max(200, height * 0.34), 312));
+  const displayedArtwork =
+    (webCasting ? localAudio.liveCastMeta?.artwork : null) || snapshot?.artwork || null;
+  const displayedTitle =
+    (webCasting ? localAudio.liveCastMeta?.title : null) ||
+    snapshot?.title ||
+    (remote.loading ? 'Connecting…' : 'Not playing');
+  const displayedArtist =
+    (webCasting ? localAudio.liveCastMeta?.artist : null) ||
+    snapshot?.artist ||
+    (snapshot?.state === 'TRANSITIONING' ? 'Loading…' : remote.speaker?.model || 'Sonos speaker');
+
+  useEffect(() => {
+    if (webCasting) {
+      remote.setLiveOverlay({
+        title: localAudio.liveCastMeta?.title,
+        artist: localAudio.liveCastMeta?.artist,
+        artwork: localAudio.liveCastMeta?.artwork,
+        playbackState: localAudio.webState.playing ? 'PLAYING' : 'PAUSED_PLAYBACK',
+        duration: Math.round(localAudio.webState.duration),
+        position: Math.round(localAudio.webState.position),
+        updatedAt: localAudio.webState.updatedAt || Date.now(),
+        actions: ['Play', 'Pause', 'Next', 'Previous', 'Seek'],
+      });
+    } else {
+      remote.setLiveOverlay(null);
+    }
+  }, [
+    localAudio.liveCastMeta,
+    localAudio.webState.duration,
+    localAudio.webState.playing,
+    localAudio.webState.position,
+    localAudio.webState.updatedAt,
+    remote.setLiveOverlay,
+    webCasting,
+  ]);
 
   useEffect(() => {
     void SystemUI.setBackgroundColorAsync(palette.background).catch(() => undefined);
   }, [palette.background]);
 
   useEffect(() => {
-    if (!playing || !snapshot) return;
+    if (!playing || (!snapshot && !webCasting)) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [playing, snapshot]);
+  }, [playing, snapshot, webCasting]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: A speaker change must discard drafts from the previous speaker.
   useEffect(() => {
@@ -107,7 +151,19 @@ function RemoteScreen() {
     setPosition(null);
   }, [remote.speaker?.id]);
 
+  const displayedDuration = webCasting
+    ? Math.round(localAudio.webState.duration)
+    : (snapshot?.duration ?? 0);
   const livePosition = (() => {
+    if (webCasting) {
+      const base = Math.round(localAudio.webState.position);
+      if (!playing) return base;
+      const elapsed = localAudio.webState.updatedAt
+        ? Math.max(0, Math.floor((now - localAudio.webState.updatedAt) / 1000))
+        : 0;
+      const next = base + elapsed;
+      return displayedDuration > 0 ? Math.min(displayedDuration, next) : next;
+    }
     if (!snapshot) return 0;
     if (!playing) return snapshot.position;
     const elapsed = Math.max(0, Math.floor((now - snapshot.updatedAt) / 1000));
@@ -116,89 +172,97 @@ function RemoteScreen() {
   })();
   const displayedPosition = position ?? livePosition;
   const displayedVolume = Math.round(volume ?? snapshot?.volume ?? 0);
+  const canSeek = webCasting
+    ? displayedDuration > 0
+    : supports(snapshot, 'Seek') && displayedDuration > 0;
+  const canPrevious = webCasting || supports(snapshot, 'Previous');
+  const canNext = webCasting || supports(snapshot, 'Next');
+  const canCentral = webCasting || supports(snapshot, centralAction);
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <StatusBar style={palette.status} />
-      <ScrollView
-        contentContainerStyle={{
+      <View
+        className="flex-row items-center justify-between"
+        style={{
           paddingTop: insets.top + 8,
-          paddingBottom: insets.bottom + 20,
+          paddingBottom: 14,
           paddingHorizontal: 22,
-          minHeight: height,
+          backgroundColor: palette.background,
+          borderBottomWidth: 1,
+          borderBottomColor: palette.border,
         }}
       >
-        <View
-          className="flex-row items-center justify-between"
-          style={{
-            paddingBottom: 14,
-            borderBottomWidth: 1,
-            borderBottomColor: palette.border,
-          }}
-        >
-          {remote.speaker ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Choose speaker"
-              onPress={() => setSetupOpen(true)}
-              style={({ pressed }) => ({
-                flex: 1,
-                marginRight: 12,
-                opacity: pressed ? 0.65 : 1,
-              })}
-            >
-              <View className="flex-row items-center gap-1.5">
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    color: palette.text,
-                    fontSize: 18,
-                    fontWeight: '600',
-                    letterSpacing: -0.3,
-                    flexShrink: 1,
-                  }}
-                >
-                  {remote.speaker.name}
-                </Text>
-                <ChevronDown size={16} strokeWidth={1.8} color={palette.muted} />
-              </View>
-              <View className="flex-row items-center gap-1.5" style={{ marginTop: 2 }}>
-                <View
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: 3,
-                    backgroundColor: remote.connected ? palette.statusOk : palette.subtle,
-                  }}
-                />
-                <Text style={{ color: palette.muted, fontSize: 12 }}>
-                  {remote.connected ? 'Connected' : 'Connecting'}
-                </Text>
-              </View>
-            </Pressable>
-          ) : (
-            <Text
-              style={{
-                color: palette.text,
-                fontSize: 12,
-                fontWeight: '600',
-                letterSpacing: 2,
-              }}
-            >
-              SONOS REMOTE
-            </Text>
-          )}
-          <IconButton
-            icon={Settings2}
-            label="Open settings"
-            onPress={() => setSettingsOpen(true)}
-            palette={palette}
-            bordered
-            size={38}
-            iconSize={18}
-          />
-        </View>
-
+        {remote.speaker ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Choose speaker"
+            onPress={() => setSetupOpen(true)}
+            style={({ pressed }) => ({
+              flex: 1,
+              marginRight: 12,
+              opacity: pressed ? 0.65 : 1,
+            })}
+          >
+            <View className="flex-row items-center gap-1.5">
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: palette.text,
+                  fontSize: 18,
+                  fontWeight: '600',
+                  letterSpacing: -0.3,
+                  flexShrink: 1,
+                }}
+              >
+                {remote.speaker.name}
+              </Text>
+              <ChevronDown size={16} strokeWidth={1.8} color={palette.muted} />
+            </View>
+            <View className="flex-row items-center gap-1.5" style={{ marginTop: 2 }}>
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: remote.connected ? palette.statusOk : palette.subtle,
+                }}
+              />
+              <Text style={{ color: palette.muted, fontSize: 12 }}>
+                {remote.connected ? 'Connected' : 'Connecting'}
+              </Text>
+            </View>
+          </Pressable>
+        ) : (
+          <Text
+            style={{
+              color: palette.text,
+              fontSize: 12,
+              fontWeight: '600',
+              letterSpacing: 2,
+            }}
+          >
+            SONOS REMOTE
+          </Text>
+        )}
+        <IconButton
+          icon={Settings2}
+          label="Open settings"
+          onPress={() => setSettingsOpen(true)}
+          palette={palette}
+          bordered
+          size={38}
+          iconSize={18}
+        />
+      </View>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{
+          flexGrow: 1,
+          paddingBottom: insets.bottom + 20,
+          paddingHorizontal: 22,
+        }}
+      >
         {!remote.hydrated ? (
           <View
             style={{
@@ -213,7 +277,7 @@ function RemoteScreen() {
         ) : remote.speaker ? (
           <>
             <View style={{ alignItems: 'center', paddingTop: 26, paddingBottom: 22 }}>
-              <Artwork uri={snapshot?.artwork ?? null} palette={palette} size={artSize} />
+              <Artwork uri={displayedArtwork} palette={palette} size={artSize} />
 
               <View style={{ width: '100%', alignItems: 'center', marginTop: 22 }}>
                 <Text
@@ -227,7 +291,7 @@ function RemoteScreen() {
                     textAlign: 'center',
                   }}
                 >
-                  {snapshot?.title || (remote.loading ? 'Connecting…' : 'Not playing')}
+                  {displayedTitle}
                 </Text>
                 <Text
                   numberOfLines={1}
@@ -238,10 +302,7 @@ function RemoteScreen() {
                     textAlign: 'center',
                   }}
                 >
-                  {snapshot?.artist ||
-                    (snapshot?.state === 'TRANSITIONING'
-                      ? 'Loading…'
-                      : remote.speaker.model || 'Sonos speaker')}
+                  {displayedArtist}
                 </Text>
               </View>
 
@@ -250,14 +311,14 @@ function RemoteScreen() {
                   accessibilityLabel="Track progress"
                   accessibilityValue={{
                     min: 0,
-                    max: Math.max(1, snapshot?.duration ?? 0),
+                    max: Math.max(1, displayedDuration),
                     now: displayedPosition,
                   }}
                   style={{ width: '100%', height: 28 }}
                   minimumValue={0}
-                  maximumValue={Math.max(1, snapshot?.duration ?? 0)}
-                  value={snapshot?.duration ? Math.min(snapshot.duration, displayedPosition) : 0}
-                  disabled={disconnected || !supports(snapshot, 'Seek') || !snapshot?.duration}
+                  maximumValue={Math.max(1, displayedDuration)}
+                  value={displayedDuration ? Math.min(displayedDuration, displayedPosition) : 0}
+                  disabled={disconnected || !canSeek}
                   minimumTrackTintColor={palette.accentStrong}
                   maximumTrackTintColor={palette.border}
                   thumbTintColor={palette.accentStrong}
@@ -271,7 +332,11 @@ function RemoteScreen() {
                   onSlidingComplete={(value) => {
                     slidingPositionRef.current = false;
                     setPosition(null);
-                    remote.seek(value);
+                    if (webCasting) {
+                      void localAudio.webSeekTo(value);
+                    } else {
+                      remote.seek(value);
+                    }
                   }}
                 />
                 <View
@@ -281,7 +346,7 @@ function RemoteScreen() {
                   <Text
                     style={{ color: palette.subtle, fontSize: 11, fontVariant: ['tabular-nums'] }}
                   >
-                    {snapshot?.duration || displayedPosition > 0
+                    {displayedDuration || displayedPosition > 0
                       ? displayTime(displayedPosition)
                       : '—:—'}
                   </Text>
@@ -289,13 +354,13 @@ function RemoteScreen() {
                     style={{
                       color: palette.subtle,
                       fontSize: 11,
-                      letterSpacing: snapshot?.duration ? 0 : 1,
+                      letterSpacing: displayedDuration ? 0 : 1,
                       fontVariant: ['tabular-nums'],
                     }}
                   >
-                    {snapshot?.duration
-                      ? displayTime(snapshot.duration)
-                      : snapshot?.title
+                    {displayedDuration
+                      ? displayTime(displayedDuration)
+                      : displayedTitle && displayedTitle !== 'Not playing'
                         ? 'LIVE'
                         : '—:—'}
                   </Text>
@@ -309,8 +374,11 @@ function RemoteScreen() {
                 <IconButton
                   icon={SkipBack}
                   label="Previous track"
-                  disabled={disconnected || !supports(snapshot, 'Previous')}
-                  onPress={() => remote.transport('Previous')}
+                  disabled={disconnected || !canPrevious}
+                  onPress={() => {
+                    if (webCasting) void localAudio.webTransport('Previous');
+                    else remote.transport('Previous');
+                  }}
                   palette={palette}
                   size={46}
                   iconSize={22}
@@ -318,8 +386,14 @@ function RemoteScreen() {
                 <IconButton
                   icon={playing ? (centralAction === 'Stop' ? Square : Pause) : Play}
                   label={centralAction}
-                  disabled={disconnected || !supports(snapshot, centralAction)}
-                  onPress={() => remote.transport(centralAction)}
+                  disabled={disconnected || !canCentral}
+                  onPress={() => {
+                    if (webCasting) {
+                      void localAudio.webTransport(playing ? 'Pause' : 'Play');
+                    } else {
+                      remote.transport(centralAction);
+                    }
+                  }}
                   palette={palette}
                   size={62}
                   iconSize={24}
@@ -328,8 +402,11 @@ function RemoteScreen() {
                 <IconButton
                   icon={SkipForward}
                   label="Next track"
-                  disabled={disconnected || !supports(snapshot, 'Next')}
-                  onPress={() => remote.transport('Next')}
+                  disabled={disconnected || !canNext}
+                  onPress={() => {
+                    if (webCasting) void localAudio.webTransport('Next');
+                    else remote.transport('Next');
+                  }}
                   palette={palette}
                   size={46}
                   iconSize={22}
@@ -428,49 +505,68 @@ function RemoteScreen() {
                 >
                   PHONE AUDIO
                 </Text>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    backgroundColor: palette.surface,
-                    borderWidth: 1,
-                    borderColor: palette.borderStrong,
-                    borderRadius: radius.sm,
-                    padding: 2,
-                    gap: 2,
-                  }}
-                >
-                  {(['airplay', 'upnp'] as const).map((mode) => {
-                    const selected = localAudio.transportMode === mode;
-                    return (
-                      <Pressable
-                        key={mode}
-                        accessibilityRole="radio"
-                        accessibilityLabel={
-                          mode === 'airplay' ? 'Use AirPlay 2 transport' : 'Use UPnP HTTP transport'
-                        }
-                        accessibilityState={{ checked: selected }}
-                        onPress={() => localAudio.setTransportMode(mode)}
-                        style={{
-                          paddingHorizontal: 9,
-                          paddingVertical: 3,
-                          borderRadius: radius.xs,
-                          backgroundColor: selected ? palette.accent : 'transparent',
-                        }}
-                      >
-                        <Text
-                          style={{
-                            color: selected ? palette.accentFg : palette.muted,
-                            fontSize: 11,
-                            fontWeight: '600',
-                          }}
-                        >
-                          {mode === 'airplay' ? 'AirPlay 2' : 'UPnP'}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                {localAudio.status.webCasting || localAudio.status.casting ? (
+                  <View className="flex-row items-center gap-1.5">
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor: palette.statusOk,
+                      }}
+                    />
+                    <Text style={{ color: palette.statusOk, fontSize: 11, fontWeight: '500' }}>
+                      {localAudio.status.webCasting ? 'Web audio live' : 'Casting live'}
+                    </Text>
+                  </View>
+                ) : localAudio.status.running ? (
+                  <Text style={{ color: palette.muted, fontSize: 11 }}>Server active</Text>
+                ) : null}
               </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open built-in YouTube and web audio player"
+                disabled={!remote.connected || localAudio.busy}
+                onPress={() => setWebCastOpen(true)}
+                style={({ pressed }) => ({
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: localAudio.status.webCasting ? palette.accent : palette.surface,
+                  borderWidth: 1,
+                  borderColor: localAudio.status.webCasting ? palette.accent : palette.borderStrong,
+                  borderRadius: radius.sm,
+                  paddingVertical: 11,
+                  paddingHorizontal: 13,
+                  opacity: !remote.connected || localAudio.busy ? 0.4 : pressed ? 0.72 : 1,
+                })}
+              >
+                <View className="flex-row items-center gap-2" style={{ flex: 1 }}>
+                  <Globe
+                    size={15}
+                    strokeWidth={1.8}
+                    color={localAudio.status.webCasting ? palette.accentFg : palette.text}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      color: localAudio.status.webCasting ? palette.accentFg : palette.text,
+                      fontSize: 13,
+                      fontWeight: '600',
+                      flexShrink: 1,
+                    }}
+                  >
+                    {localAudio.status.webCasting
+                      ? `YouTube / Web · Phone muted`
+                      : 'YouTube / Web (mute phone)'}
+                  </Text>
+                </View>
+                <ChevronRight
+                  size={15}
+                  strokeWidth={1.8}
+                  color={localAudio.status.webCasting ? palette.accentFg : palette.muted}
+                />
+              </Pressable>
               <View className="flex-row items-center gap-2.5">
                 <Pressable
                   accessibilityRole="button"
@@ -541,7 +637,26 @@ function RemoteScreen() {
                   </Text>
                 </Pressable>
               </View>
-              {localAudio.status.casting ? (
+              {localAudio.status.webCasting ? (
+                <View
+                  className="flex-row items-center justify-between"
+                  style={{ paddingHorizontal: 2 }}
+                >
+                  <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 12, flex: 1 }}>
+                    {`Web audio on Sonos (phone muted)${localAudio.webState.title ? ` · ${localAudio.webState.title}` : ''}`}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Stop web audio cast"
+                    onPress={() => void localAudio.stopWebCast()}
+                    style={{ paddingHorizontal: 6, paddingVertical: 2 }}
+                  >
+                    <Text style={{ color: palette.danger, fontSize: 12, fontWeight: '500' }}>
+                      Stop
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : localAudio.status.casting ? (
                 <Text
                   style={{
                     color: palette.muted,
@@ -550,9 +665,7 @@ function RemoteScreen() {
                     paddingHorizontal: 2,
                   }}
                 >
-                  {localAudio.status.airplayActive
-                    ? 'Casting live via AirPlay 2 · Switch to YouTube, Bilibili, or any music app.'
-                    : 'Casting live via UPnP HTTP · Switch to YouTube, Bilibili, or any music app.'}
+                  Casting all phone audio · Switch to YouTube, Bilibili, or any music app.
                 </Text>
               ) : localAudio.status.running ? (
                 <View
@@ -560,9 +673,7 @@ function RemoteScreen() {
                   style={{ paddingHorizontal: 2 }}
                 >
                   <Text style={{ color: palette.muted, fontSize: 12, flex: 1 }}>
-                    {localAudio.status.airplayActive
-                      ? `AirPlay 2 streaming${localAudio.status.airplayTrackTitle ? ` · ${localAudio.status.airplayTrackTitle}` : ''}`
-                      : 'UPnP local music server active in background'}
+                    Local music server active in background
                   </Text>
                   <Pressable
                     accessibilityRole="button"
@@ -751,6 +862,32 @@ function RemoteScreen() {
         onPlayTracks={localAudio.playTracks}
         onEnqueueTrack={localAudio.enqueueTrack}
         onStopService={localAudio.stopService}
+      />
+      <WebCastSheet
+        visible={webCastOpen}
+        onClose={() => setWebCastOpen(false)}
+        palette={palette}
+        initialUrl={localAudio.webInitialUrl}
+        webState={localAudio.webState}
+        casting={localAudio.status.webCasting}
+        busy={localAudio.busy}
+        connected={remote.connected}
+        speakerName={remote.speaker?.name ?? 'Sonos'}
+        volume={displayedVolume}
+        muted={Boolean(snapshot?.muted)}
+        error={localAudio.error}
+        onClearError={localAudio.clearError}
+        onStartCast={localAudio.startWebCast}
+        onStopCast={localAudio.stopWebCast}
+        onNavigate={localAudio.navigateWeb}
+        onBack={localAudio.goBackWeb}
+        onForward={localAudio.goForwardWeb}
+        onReload={localAudio.reloadWeb}
+        onSyncState={localAudio.syncWebState}
+        onWebTransport={localAudio.webTransport}
+        onWebSeek={localAudio.webSeekTo}
+        onSetVolume={remote.setVolume}
+        onToggleMute={() => remote.setMute(!snapshot?.muted)}
       />
       <SettingsSheet
         visible={settingsOpen}

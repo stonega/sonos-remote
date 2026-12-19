@@ -14,6 +14,7 @@ import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.os.SystemClock
 import android.util.LruCache
 import java.io.ByteArrayOutputStream
@@ -395,39 +396,45 @@ class MediaNotificationManager(
     pendingArtUrl = artUrl
     ioExecutor.execute {
       try {
-        val uri = URI(artUrl)
-        if (uri.scheme != "http" && uri.scheme != "https") return@execute
-        val connection = (URL(artUrl).openConnection() as HttpURLConnection).apply {
-          connectTimeout = 3500
-          readTimeout = 3500
-          instanceFollowRedirects = true
+        val bytes = if (artUrl.startsWith("data:image/", ignoreCase = true)) {
+          val base64Part = artUrl.substringAfter("base64,", "")
+          if (base64Part.isEmpty()) return@execute
+          Base64.decode(base64Part, Base64.DEFAULT)
+        } else {
+          val uri = URI(artUrl)
+          if (uri.scheme != "http" && uri.scheme != "https") return@execute
+          val connection = (URL(artUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 3500
+            readTimeout = 3500
+            instanceFollowRedirects = true
+          }
+          try {
+            if (connection.responseCode !in 200..299) return@execute
+            val raw = ByteArrayOutputStream()
+            connection.inputStream.use { input ->
+              val buf = ByteArray(16 * 1024)
+              var total = 0
+              while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > 4 * 1024 * 1024) return@execute
+                raw.write(buf, 0, read)
+              }
+            }
+            raw.toByteArray()
+          } finally {
+            connection.disconnect()
+          }
         }
-        try {
-          if (connection.responseCode !in 200..299) return@execute
-          val raw = ByteArrayOutputStream()
-          connection.inputStream.use { input ->
-            val buf = ByteArray(16 * 1024)
-            var total = 0
-            while (true) {
-              val read = input.read(buf)
-              if (read <= 0) break
-              total += read
-              if (total > 4 * 1024 * 1024) return@execute
-              raw.write(buf, 0, read)
-            }
+        val bitmap = decodeScaledBitmap(bytes, 512) ?: return@execute
+        artCache.put(artUrl, bitmap)
+        mainHandler.post {
+          val latest = currentState
+          if (latest != null && latest.artworkUrl == artUrl) {
+            applyToSession(latest)
+            onNotificationUpdated()
           }
-          val bytes = raw.toByteArray()
-          val bitmap = decodeScaledBitmap(bytes, 512) ?: return@execute
-          artCache.put(artUrl, bitmap)
-          mainHandler.post {
-            val latest = currentState
-            if (latest != null && latest.artworkUrl == artUrl) {
-              applyToSession(latest)
-              onNotificationUpdated()
-            }
-          }
-        } finally {
-          connection.disconnect()
         }
       } catch (_: Throwable) {
         // Artwork is optional; keep notification responsive without it.
@@ -451,7 +458,6 @@ class MediaNotificationManager(
 
   private fun sendTransport(action: String) {
     val state = currentState ?: return
-    val url = state.transportUrl ?: return
     val optimistic = when (action) {
       "Play" -> state.copy(playbackState = "PLAYING", updatedAtMs = System.currentTimeMillis())
       "Pause" -> state.copy(playbackState = "PAUSED_PLAYBACK", updatedAtMs = System.currentTimeMillis())
@@ -463,6 +469,12 @@ class MediaNotificationManager(
     applyToSession(optimistic)
     onNotificationUpdated()
 
+    if (WebAudioCastManager.isCasting && action != "Stop") {
+      WebAudioCastManager.controlTransport(action)
+      return
+    }
+
+    val url = state.transportUrl ?: return
     val args = if (action == "Play") {
       mapOf("InstanceID" to "0", "Speed" to "1")
     } else {
@@ -476,13 +488,18 @@ class MediaNotificationManager(
 
   private fun sendSeek(seconds: Long) {
     val state = currentState ?: return
-    val url = state.transportUrl ?: return
     val clamped = if (state.durationSec > 0L) seconds.coerceIn(0L, state.durationSec) else seconds.coerceAtLeast(0L)
     val optimistic = state.copy(positionSec = clamped, updatedAtMs = System.currentTimeMillis())
     currentState = optimistic
     applyToSession(optimistic)
     onNotificationUpdated()
 
+    if (WebAudioCastManager.isCasting) {
+      WebAudioCastManager.seekTo(clamped.toDouble())
+      return
+    }
+
+    val url = state.transportUrl ?: return
     val target = formatClock(clamped)
     ioExecutor.execute {
       runCatching {

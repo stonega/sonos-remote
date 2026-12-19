@@ -28,6 +28,8 @@ class LocalMediaServer(
   @Volatile private var serverSocket: ServerSocket? = null
   @Volatile private var acceptThread: Thread? = null
   @Volatile private var token: String = ""
+  @Volatile private var liveArtworkJpeg: ByteArray? = null
+  @Volatile private var liveArtworkVersion: Int = 0
 
   val isRunning: Boolean
     get() = running.get()
@@ -53,6 +55,18 @@ class LocalMediaServer(
   }
 
   fun liveStreamUrl(): String = "${baseUrl()}/live.wav"
+
+  fun webStreamUrl(): String = "${baseUrl()}/web.wav"
+
+  fun setLiveArtwork(jpeg: ByteArray?) {
+    liveArtworkJpeg = jpeg?.takeIf { it.isNotEmpty() }
+    liveArtworkVersion++
+  }
+
+  fun liveArtworkUrl(): String {
+    if (liveArtworkJpeg == null || !isRunning) return ""
+    return "${baseUrl()}/live-art.jpg?v=$liveArtworkVersion"
+  }
 
   @Synchronized
   fun ensureStarted(): String {
@@ -137,6 +151,8 @@ class LocalMediaServer(
 
         when {
           route == "live.wav" -> serveLiveWav(method, output)
+          route == "web.wav" -> serveWebWav(method, output)
+          route == "live-art.jpg" -> serveLiveArt(method, output)
           route.startsWith("track/") -> serveTrack(route.removePrefix("track/"), method, headers["range"], output)
           route.startsWith("art/") -> serveArt(route.removePrefix("art/"), method, output)
           else -> writeSimpleResponse(output, "404 Not Found", "text/plain", "Not found")
@@ -226,6 +242,24 @@ class LocalMediaServer(
     }
   }
 
+  private fun serveLiveArt(method: String, output: OutputStream) {
+    val bytes = liveArtworkJpeg
+    if (bytes == null || bytes.isEmpty()) {
+      writeSimpleResponse(output, "404 Not Found", "text/plain", "No artwork")
+      return
+    }
+    val header = "HTTP/1.1 200 OK\r\n" +
+      "Content-Type: image/jpeg\r\n" +
+      "Content-Length: ${bytes.size}\r\n" +
+      "Cache-Control: no-cache\r\n" +
+      "Connection: close\r\n\r\n"
+    output.write(header.toByteArray(Charsets.US_ASCII))
+    if (method != "HEAD") {
+      output.write(bytes)
+    }
+    output.flush()
+  }
+
   private fun serveArt(segment: String, method: String, output: OutputStream) {
     val id = segment.substringBefore('.').toLongOrNull()
     if (id == null || id < 0) {
@@ -249,6 +283,58 @@ class LocalMediaServer(
       output.write(bytes)
     }
     output.flush()
+  }
+
+  private fun serveWebWav(method: String, output: OutputStream) {
+    if (!WebAudioCastManager.isCasting) {
+      writeSimpleResponse(output, "503 Service Unavailable", "text/plain", "Web audio cast is not active")
+      return
+    }
+    if (method == "HEAD") {
+      val header = "HTTP/1.1 200 OK\r\n" +
+        "Content-Type: audio/wav\r\n" +
+        "Accept-Ranges: none\r\n" +
+        "TransferMode.dlna.org: Streaming\r\n" +
+        "Cache-Control: no-store\r\n" +
+        "Connection: close\r\n\r\n"
+      output.write(header.toByteArray(Charsets.US_ASCII))
+      output.flush()
+      return
+    }
+
+    val header = "HTTP/1.1 200 OK\r\n" +
+      "Content-Type: audio/wav\r\n" +
+      "Transfer-Encoding: chunked\r\n" +
+      "Accept-Ranges: none\r\n" +
+      "TransferMode.dlna.org: Streaming\r\n" +
+      "Cache-Control: no-store\r\n" +
+      "Connection: close\r\n\r\n"
+    output.write(header.toByteArray(Charsets.US_ASCII))
+    writeChunk(output, AudioCaptureEngine.createStreamingWavHeader())
+    output.flush()
+
+    val queue = WebAudioCastManager.subscribe()
+    // ~46ms silence matching 2048-frame Web Audio chunks; poll timeout > 46ms avoids injecting gaps during active playback.
+    val silence = ByteArray(8_192)
+    try {
+      while (running.get() && WebAudioCastManager.isCasting) {
+        val chunk = queue.poll(100, TimeUnit.MILLISECONDS)
+        if (chunk == null) {
+          writeChunk(output, silence)
+          output.flush()
+          continue
+        }
+        if (chunk.isEmpty()) break
+        writeChunk(output, chunk)
+        output.flush()
+      }
+      output.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
+      output.flush()
+    } catch (_: Throwable) {
+      // Client disconnected (e.g. Sonos stopped playback).
+    } finally {
+      WebAudioCastManager.unsubscribe(queue)
+    }
   }
 
   private fun serveLiveWav(method: String, output: OutputStream) {

@@ -1,4 +1,5 @@
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core';
+import type { ViewStyle } from 'react-native';
 
 export type LocalAudioTrack = {
   id: string;
@@ -11,15 +12,30 @@ export type LocalAudioTrack = {
   size: number;
 };
 
+export type WebCastState = {
+  casting: boolean;
+  url: string;
+  title: string;
+  artist: string;
+  artwork: string;
+  playing: boolean;
+  position: number;
+  duration: number;
+  updatedAt: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  hasAudio: boolean;
+};
+
 export type LocalMediaStatus = {
   running: boolean;
   casting: boolean;
-  airplayActive: boolean;
-  transport: 'idle' | 'upnp' | 'airplay';
-  airplayTrackTitle: string;
-  mode: 'idle' | 'local' | 'cast';
+  webCasting: boolean;
+  mode: 'idle' | 'local' | 'cast' | 'web';
   baseUrl: string;
   streamUrl: string;
+  webStreamUrl: string;
+  liveArtUrl: string;
   listeners: number;
   captureSupported: boolean;
 };
@@ -53,17 +69,22 @@ export const SonosNetwork = requireOptionalNativeModule<{
   getArtworkPreviewBaseUrl(): Promise<string>;
   startMediaServer(label: string): Promise<LocalMediaStatus>;
   startLiveAudioCast(label: string): Promise<LocalMediaStatus>;
-  startAirPlayLiveCast(host: string, label: string): Promise<LocalMediaStatus>;
-  playLocalAirPlay(
-    host: string,
-    tracks: Array<{ id: string; title: string; artist: string; album: string; duration: number }>,
-    startIndex: number,
-    label: string,
-  ): Promise<LocalMediaStatus>;
-  stopAirPlay(): Promise<LocalMediaStatus>;
   stopLiveAudioCast(): Promise<LocalMediaStatus>;
+  startWebAudioCast(label: string): Promise<LocalMediaStatus>;
+  stopWebAudioCast(): Promise<LocalMediaStatus>;
+  loadWebUrl(url: string): Promise<WebCastState>;
+  webGoBack(): Promise<WebCastState>;
+  webGoForward(): Promise<WebCastState>;
+  webReload(): Promise<WebCastState>;
+  webControlTransport(action: 'Play' | 'Pause' | 'Next' | 'Previous'): Promise<WebCastState>;
+  webSeek(seconds: number): Promise<WebCastState>;
+  getWebCastState(): Promise<WebCastState>;
   stopMediaService(): Promise<void>;
   getMediaStatus(): Promise<LocalMediaStatus>;
   updateMediaNotification(payload: MediaNotificationPayload): Promise<void>;
   clearMediaNotification(): Promise<void>;
 }>('SonosNetwork');
+
+export const SonosWebCastNativeView = SonosNetwork
+  ? requireNativeViewManager<{ initialUrl?: string; style?: ViewStyle }>('SonosNetwork')
+  : null;

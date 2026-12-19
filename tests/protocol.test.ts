@@ -178,10 +178,13 @@ describe('Sonos device descriptions and XML', () => {
       'http://192.168.1.25:43210/s/abc/live.wav',
       'Phone Audio',
       'YouTube & Apps',
+      'audio/wav',
+      'http://192.168.1.25:43210/s/abc/live-art.jpg?v=1',
     );
     expect(trackMetadata(liveDidl, 'http://192.168.1.50:1400')).toMatchObject({
       title: 'Phone Audio',
       artist: 'YouTube & Apps',
+      artwork: 'http://192.168.1.25:43210/s/abc/live-art.jpg?v=1',
     });
   });
 

@@ -35,6 +35,16 @@ export function useRemote() {
   const [expiredSnapshot, setExpiredSnapshot] = useState<number | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [liveOverlay, setLiveOverlay] = useState<{
+    title?: string;
+    artist?: string;
+    artwork?: string | null;
+    playbackState?: string;
+    duration?: number;
+    position?: number;
+    updatedAt?: number;
+    actions?: string[];
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -289,22 +299,22 @@ export function useRemote() {
     }
     const endpoints = client.controlEndpoints();
     void SonosNetwork.updateMediaNotification({
-      title: activeSnapshot.title,
-      artist: activeSnapshot.artist,
+      title: liveOverlay?.title || activeSnapshot.title,
+      artist: liveOverlay?.artist || activeSnapshot.artist,
       album: activeSnapshot.album,
       speakerName: speaker.name,
-      artworkUrl: activeSnapshot.artwork,
-      playbackState: activeSnapshot.state,
-      duration: activeSnapshot.duration,
-      position: activeSnapshot.position,
-      updatedAt: activeSnapshot.updatedAt,
+      artworkUrl: liveOverlay?.artwork || activeSnapshot.artwork,
+      playbackState: liveOverlay?.playbackState || activeSnapshot.state,
+      duration: liveOverlay?.duration ?? activeSnapshot.duration,
+      position: liveOverlay?.position ?? activeSnapshot.position,
+      updatedAt: liveOverlay?.updatedAt ?? activeSnapshot.updatedAt,
       volume: activeSnapshot.volume,
       muted: activeSnapshot.muted,
-      actions: activeSnapshot.actions,
+      actions: liveOverlay?.actions ?? activeSnapshot.actions,
       ...endpoints,
       allowStartService: visible,
     }).catch(() => undefined);
-  }, [settings.mediaNotification, speaker, client, activeSnapshot, visible]);
+  }, [settings.mediaNotification, speaker, client, activeSnapshot, liveOverlay, visible]);
 
   async function connectAddress(address: string) {
     setConnecting(true);
@@ -375,6 +385,7 @@ export function useRemote() {
     refresh: () => {
       void query.refetch();
     },
+    setLiveOverlay,
     awake,
   };
 }

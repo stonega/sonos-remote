@@ -1,16 +1,15 @@
 import Slider from '@react-native-community/slider';
 import {
   Cast,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Globe,
   Pause,
   Play,
   RotateCw,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Square,
   Volume1,
   Volume2,
@@ -18,7 +17,17 @@ import {
   X,
 } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import {
+  Image,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SonosWebCastNativeView, type WebCastState } from '../../modules/sonos-network';
 import { displayTime } from '../player/policy';
@@ -31,6 +40,17 @@ const QUICK_SITES = [
   { label: 'Bilibili', url: 'https://m.bilibili.com' },
   { label: 'SoundCloud', url: 'https://m.soundcloud.com' },
 ];
+
+type DockDrawer = 'none' | 'controls' | 'address';
+
+function shortHost(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname.replace(/^www\./, '');
+  } catch {
+    return rawUrl || 'm.youtube.com';
+  }
+}
 
 export function WebCastSheet({
   visible,
@@ -85,8 +105,7 @@ export function WebCastSheet({
 }) {
   const insets = useSafeAreaInsets();
   const [address, setAddress] = useState(webState.url || initialUrl);
-  const [editing, setEditing] = useState(false);
-  const [playerExpanded, setPlayerExpanded] = useState(true);
+  const [drawer, setDrawer] = useState<DockDrawer>('none');
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
   const [draftPosition, setDraftPosition] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -98,6 +117,7 @@ export function WebCastSheet({
   useEffect(() => {
     if (!visible) {
       autoStartAttemptedRef.current = false;
+      setDrawer('none');
       return;
     }
     if (!autoStartAttemptedRef.current && connected && !casting && !busy) {
@@ -107,10 +127,10 @@ export function WebCastSheet({
   }, [busy, casting, connected, onStartCast, visible]);
 
   useEffect(() => {
-    if (!editing && webState.url) {
+    if (drawer !== 'address' && webState.url) {
       setAddress(webState.url);
     }
-  }, [editing, webState.url]);
+  }, [drawer, webState.url]);
 
   useEffect(() => {
     if (!visible) return;
@@ -129,11 +149,15 @@ export function WebCastSheet({
   }, [visible, webState.playing]);
 
   function submitAddress() {
-    setEditing(false);
+    setDrawer('none');
     void onNavigate(address);
   }
 
   function handleHardwareBack() {
+    if (drawer !== 'none') {
+      setDrawer('none');
+      return;
+    }
     if (webState.canGoBack) {
       void onBack();
     } else {
@@ -153,6 +177,7 @@ export function WebCastSheet({
     return duration > 0 ? Math.min(duration, next) : next;
   })();
   const shownPosition = draftPosition ?? livePos;
+  const progressRatio = duration > 0 ? Math.max(0, Math.min(1, shownPosition / duration)) : 0;
 
   return (
     <Modal
@@ -161,7 +186,8 @@ export function WebCastSheet({
       animationType="slide"
       presentationStyle="fullScreen"
     >
-      <View
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={{
           flex: 1,
           backgroundColor: palette.background,
@@ -169,362 +195,209 @@ export function WebCastSheet({
           paddingBottom: insets.bottom,
         }}
       >
+        <View style={{ flex: 1 }}>
+          {SonosWebCastNativeView ? (
+            <SonosWebCastNativeView initialUrl={initialUrl} style={{ flex: 1, width: '100%' }} />
+          ) : (
+            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+              <Text style={{ color: palette.muted, fontSize: 13, textAlign: 'center' }}>
+                Built-in web audio casting requires the Android native build.
+              </Text>
+            </View>
+          )}
+        </View>
+
         <View
           style={{
-            paddingHorizontal: 12,
-            paddingTop: 8,
-            paddingBottom: 8,
-            borderBottomWidth: 1,
-            borderBottomColor: palette.border,
-            gap: 8,
+            backgroundColor: palette.background,
+            borderTopWidth: 1,
+            borderTopColor: palette.border,
           }}
         >
-          <View className="flex-row items-center gap-1.5">
-            <IconButton
-              icon={ChevronLeft}
-              label="Web back"
-              disabled={!webState.canGoBack}
-              onPress={() => void onBack()}
-              palette={palette}
-              size={34}
-              iconSize={18}
-            />
-            <IconButton
-              icon={ChevronRight}
-              label="Web forward"
-              disabled={!webState.canGoForward}
-              onPress={() => void onForward()}
-              palette={palette}
-              size={34}
-              iconSize={18}
-            />
-            <View
-              style={{
-                flex: 1,
-                flexDirection: 'row',
-                alignItems: 'center',
-                backgroundColor: palette.subtleSurface,
-                borderWidth: 1,
-                borderColor: palette.borderStrong,
-                borderRadius: radius.sm,
-                paddingHorizontal: 10,
-                gap: 6,
-              }}
-            >
-              <Globe size={13} strokeWidth={1.7} color={palette.muted} />
-              <TextInput
-                accessibilityLabel="Web address or YouTube search"
-                value={address}
-                onChangeText={setAddress}
-                onFocus={() => setEditing(true)}
-                onBlur={() => setEditing(false)}
-                onSubmitEditing={submitAddress}
-                returnKeyType="go"
-                autoCapitalize="none"
-                autoCorrect={false}
-                selectTextOnFocus
-                placeholder="Search YouTube or enter URL"
-                placeholderTextColor={palette.subtle}
+          {duration > 0 ? (
+            <View style={{ height: 2, backgroundColor: palette.border, width: '100%' }}>
+              <View
                 style={{
-                  flex: 1,
-                  color: palette.text,
-                  fontSize: 13,
-                  paddingVertical: 7,
+                  height: 2,
+                  width: `${Math.round(progressRatio * 1000) / 10}%`,
+                  backgroundColor: palette.accentStrong,
                 }}
               />
             </View>
-            <IconButton
-              icon={RotateCw}
-              label="Reload page"
-              onPress={() => void onReload()}
-              palette={palette}
-              size={34}
-              iconSize={15}
-            />
-            <IconButton
-              icon={X}
-              label="Minimize web player"
-              onPress={onClose}
-              palette={palette}
-              bordered
-              size={34}
-              iconSize={17}
-            />
-          </View>
+          ) : null}
 
-          <View className="flex-row items-center justify-between gap-2">
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 6 }}
-              style={{ flex: 1 }}
-            >
-              {QUICK_SITES.map((site) => (
-                <Pressable
-                  key={site.url}
-                  accessibilityRole="button"
-                  onPress={() => void onNavigate(site.url)}
-                  style={({ pressed }) => ({
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: radius.sm,
-                    backgroundColor: palette.subtleSurface,
-                    borderWidth: 1,
-                    borderColor: palette.border,
-                    opacity: pressed ? 0.65 : 1,
-                  })}
-                >
-                  <Text style={{ color: palette.text, fontSize: 11, fontWeight: '600' }}>
-                    {site.label}
+          <View style={{ paddingHorizontal: 10, paddingTop: 7, paddingBottom: 7, gap: 7 }}>
+            {error ? (
+              <View style={{ gap: 4 }}>
+                <Notice palette={palette}>{error}</Notice>
+                <Pressable onPress={onClearError} style={{ paddingVertical: 2 }}>
+                  <Text style={{ color: palette.muted, textAlign: 'center', fontSize: 11 }}>
+                    Dismiss
                   </Text>
                 </Pressable>
-              ))}
-            </ScrollView>
-
-            {casting ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Stop web audio cast"
-                disabled={busy}
-                onPress={() => void onStopCast()}
-                style={({ pressed }) => ({
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  backgroundColor: palette.accent,
-                  borderRadius: radius.sm,
-                  paddingHorizontal: 11,
-                  paddingVertical: 6,
-                  opacity: busy ? 0.45 : pressed ? 0.72 : 1,
-                })}
-              >
-                <Square size={11} color={palette.accentFg} fill={palette.accentFg} />
-                <Text style={{ color: palette.accentFg, fontSize: 12, fontWeight: '600' }}>
-                  Stop
-                </Text>
-              </Pressable>
-            ) : (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Cast web audio to Sonos and mute phone"
-                disabled={!connected || busy}
-                onPress={() => void onStartCast()}
-                style={({ pressed }) => ({
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  backgroundColor: palette.accent,
-                  borderRadius: radius.sm,
-                  paddingHorizontal: 11,
-                  paddingVertical: 6,
-                  opacity: !connected || busy ? 0.45 : pressed ? 0.72 : 1,
-                })}
-              >
-                <Cast size={13} strokeWidth={2} color={palette.accentFg} />
-                <Text style={{ color: palette.accentFg, fontSize: 12, fontWeight: '600' }}>
-                  Cast
-                </Text>
-              </Pressable>
-            )}
-          </View>
-
-          {error ? (
-            <View style={{ gap: 4 }}>
-              <Notice palette={palette}>{error}</Notice>
-              <Pressable onPress={onClearError} style={{ paddingVertical: 2 }}>
-                <Text style={{ color: palette.muted, textAlign: 'center', fontSize: 11 }}>
-                  Dismiss
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
-
-        {SonosWebCastNativeView ? (
-          <SonosWebCastNativeView initialUrl={initialUrl} style={{ flex: 1, width: '100%' }} />
-        ) : (
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-            <Text style={{ color: palette.muted, fontSize: 13, textAlign: 'center' }}>
-              Built-in web audio casting requires the Android native build.
-            </Text>
-          </View>
-        )}
-
-        <View
-          style={{
-            paddingHorizontal: 12,
-            paddingTop: 10,
-            paddingBottom: 10,
-            borderTopWidth: 1,
-            borderTopColor: palette.borderStrong,
-            backgroundColor: palette.subtleSurface,
-            gap: 8,
-          }}
-        >
-          <View className="flex-row items-center gap-2.5">
-            <View
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: radius.xs,
-                backgroundColor: palette.secondary,
-                borderWidth: 1,
-                borderColor: palette.border,
-                alignItems: 'center',
-                justifyContent: 'center',
-                overflow: 'hidden',
-              }}
-            >
-              {webState.artwork ? (
-                <Image
-                  source={{ uri: webState.artwork }}
-                  style={{ width: 40, height: 40 }}
-                  resizeMode="cover"
-                />
-              ) : (
-                <Globe size={17} strokeWidth={1.6} color={palette.muted} />
-              )}
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text
-                numberOfLines={1}
-                style={{ color: palette.text, fontSize: 13, fontWeight: '600' }}
-              >
-                {webState.title || 'YouTube / Web Player'}
-              </Text>
-              <View className="flex-row items-center gap-1.5" style={{ marginTop: 2 }}>
-                <View
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: 3,
-                    backgroundColor: casting ? palette.statusOk : palette.subtle,
-                  }}
-                />
-                <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 11, flex: 1 }}>
-                  {casting
-                    ? `${speakerName} · Phone muted${webState.artist ? ` · ${webState.artist}` : ''}`
-                    : busy
-                      ? `Connecting ${speakerName}…`
-                      : `Not casting${webState.artist ? ` · ${webState.artist}` : ''}`}
-                </Text>
               </View>
-            </View>
-            {!playerExpanded ? (
-              <IconButton
-                icon={webState.playing ? Pause : Play}
-                label={webState.playing ? 'Pause' : 'Play'}
-                onPress={() => void onWebTransport(webState.playing ? 'Pause' : 'Play')}
-                palette={palette}
-                size={34}
-                iconSize={16}
-                filled
-              />
             ) : null}
-            <IconButton
-              icon={playerExpanded ? ChevronDown : ChevronUp}
-              label={playerExpanded ? 'Collapse player' : 'Expand player'}
-              onPress={() => setPlayerExpanded((prev) => !prev)}
-              palette={palette}
-              size={32}
-              iconSize={16}
-            />
-          </View>
 
-          {playerExpanded ? (
-            <>
-              <View style={{ gap: 2 }}>
-                <Slider
-                  accessibilityLabel="Web video progress"
-                  style={{ width: '100%', height: 22 }}
-                  minimumValue={0}
-                  maximumValue={Math.max(1, duration)}
-                  value={duration > 0 ? Math.min(duration, shownPosition) : 0}
-                  disabled={duration <= 0}
-                  minimumTrackTintColor={palette.accentStrong}
-                  maximumTrackTintColor={palette.border}
-                  thumbTintColor={palette.accentStrong}
-                  onSlidingStart={(value) => {
-                    slidingPosRef.current = true;
-                    setDraftPosition(value);
-                  }}
-                  onValueChange={(value) => {
-                    if (slidingPosRef.current) setDraftPosition(value);
-                  }}
-                  onSlidingComplete={(value) => {
-                    slidingPosRef.current = false;
-                    setDraftPosition(null);
-                    void onWebSeek(value);
-                  }}
-                />
-                <View
-                  className="flex-row items-center justify-between"
-                  style={{ paddingHorizontal: 4 }}
-                >
-                  <Text
-                    style={{ color: palette.subtle, fontSize: 10, fontVariant: ['tabular-nums'] }}
-                  >
-                    {duration > 0 || shownPosition > 0 ? displayTime(shownPosition) : '—:—'}
-                  </Text>
-                  <Text
-                    style={{ color: palette.subtle, fontSize: 10, fontVariant: ['tabular-nums'] }}
-                  >
-                    {duration > 0 ? displayTime(duration) : webState.playing ? 'LIVE' : '—:—'}
-                  </Text>
-                </View>
-              </View>
-
-              <View className="flex-row items-center gap-2">
-                <View className="flex-row items-center gap-1">
-                  <IconButton
-                    icon={SkipBack}
-                    label="Previous video"
-                    onPress={() => void onWebTransport('Previous')}
-                    palette={palette}
-                    size={34}
-                    iconSize={17}
-                  />
-                  <IconButton
-                    icon={webState.playing ? Pause : Play}
-                    label={webState.playing ? 'Pause' : 'Play'}
-                    onPress={() => void onWebTransport(webState.playing ? 'Pause' : 'Play')}
-                    palette={palette}
-                    size={40}
-                    iconSize={18}
-                    filled
-                  />
-                  <IconButton
-                    icon={SkipForward}
-                    label="Next video"
-                    onPress={() => void onWebTransport('Next')}
-                    palette={palette}
-                    size={34}
-                    iconSize={17}
-                  />
-                </View>
-
+            {drawer === 'address' ? (
+              <View
+                style={{
+                  backgroundColor: palette.subtleSurface,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: palette.border,
+                  padding: 8,
+                  gap: 8,
+                }}
+              >
                 <View
                   style={{
-                    width: 1,
-                    height: 22,
-                    backgroundColor: palette.border,
-                    marginHorizontal: 2,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    backgroundColor: palette.surface,
+                    borderWidth: 1,
+                    borderColor: palette.borderStrong,
+                    borderRadius: radius.sm,
+                    paddingHorizontal: 10,
+                    gap: 6,
                   }}
-                />
+                >
+                  <Globe size={13} strokeWidth={1.7} color={palette.muted} />
+                  <TextInput
+                    accessibilityLabel="Web address or YouTube search"
+                    autoFocus
+                    value={address}
+                    onChangeText={setAddress}
+                    onSubmitEditing={submitAddress}
+                    returnKeyType="go"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    selectTextOnFocus
+                    placeholder="Search YouTube or enter URL"
+                    placeholderTextColor={palette.subtle}
+                    style={{
+                      flex: 1,
+                      color: palette.text,
+                      fontSize: 13,
+                      paddingVertical: 7,
+                    }}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Close address bar"
+                    onPress={() => setDrawer('none')}
+                    hitSlop={6}
+                  >
+                    <X size={15} color={palette.muted} />
+                  </Pressable>
+                </View>
 
-                <View className="flex-row items-center" style={{ flex: 1 }}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 6 }}
+                >
+                  {QUICK_SITES.map((site) => (
+                    <Pressable
+                      key={site.url}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setDrawer('none');
+                        void onNavigate(site.url);
+                      }}
+                      style={({ pressed }) => ({
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 999,
+                        backgroundColor: palette.surface,
+                        borderWidth: 1,
+                        borderColor: palette.borderStrong,
+                        opacity: pressed ? 0.65 : 1,
+                      })}
+                    >
+                      <Text style={{ color: palette.text, fontSize: 11, fontWeight: '600' }}>
+                        {site.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            ) : null}
+
+            {drawer === 'controls' ? (
+              <View
+                style={{
+                  backgroundColor: palette.subtleSurface,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: palette.border,
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  gap: 6,
+                }}
+              >
+                {duration > 0 ? (
+                  <View style={{ gap: 1 }}>
+                    <Slider
+                      accessibilityLabel="Web video progress"
+                      style={{ width: '100%', height: 22 }}
+                      minimumValue={0}
+                      maximumValue={duration}
+                      value={Math.min(duration, shownPosition)}
+                      minimumTrackTintColor={palette.accentStrong}
+                      maximumTrackTintColor={palette.border}
+                      thumbTintColor={palette.accentStrong}
+                      onSlidingStart={(value) => {
+                        slidingPosRef.current = true;
+                        setDraftPosition(value);
+                      }}
+                      onValueChange={(value) => {
+                        if (slidingPosRef.current) setDraftPosition(value);
+                      }}
+                      onSlidingComplete={(value) => {
+                        slidingPosRef.current = false;
+                        setDraftPosition(null);
+                        void onWebSeek(value);
+                      }}
+                    />
+                    <View
+                      className="flex-row items-center justify-between"
+                      style={{ paddingHorizontal: 4 }}
+                    >
+                      <Text
+                        style={{
+                          color: palette.subtle,
+                          fontSize: 10,
+                          fontVariant: ['tabular-nums'],
+                        }}
+                      >
+                        {displayTime(shownPosition)}
+                      </Text>
+                      <Text
+                        style={{
+                          color: palette.subtle,
+                          fontSize: 10,
+                          fontVariant: ['tabular-nums'],
+                        }}
+                      >
+                        {displayTime(duration)}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+
+                <View className="flex-row items-center gap-1">
                   <IconButton
                     icon={muted ? VolumeX : Volume1}
                     label={muted ? 'Unmute Sonos' : 'Mute Sonos'}
                     disabled={!connected}
                     onPress={onToggleMute}
                     palette={palette}
-                    size={32}
+                    size={30}
                     iconSize={16}
                   />
                   <Slider
                     accessibilityLabel="Sonos volume"
-                    style={{ flex: 1, height: 30 }}
+                    style={{ flex: 1, height: 28 }}
                     minimumValue={0}
                     maximumValue={100}
                     step={1}
@@ -555,18 +428,13 @@ export function WebCastSheet({
                       onSetVolume(rounded);
                     }}
                   />
-                  <Volume2
-                    size={14}
-                    strokeWidth={1.7}
-                    color={palette.muted}
-                    style={{ marginRight: 4 }}
-                  />
+                  <Volume2 size={14} strokeWidth={1.7} color={palette.muted} />
                   <Text
                     style={{
                       color: palette.muted,
                       fontSize: 11,
                       fontVariant: ['tabular-nums'],
-                      minWidth: 26,
+                      minWidth: 28,
                       textAlign: 'right',
                     }}
                   >
@@ -574,10 +442,266 @@ export function WebCastSheet({
                   </Text>
                 </View>
               </View>
-            </>
-          ) : null}
+            ) : null}
+
+            {/* Row 1: Compact Mini Player */}
+            <View className="flex-row items-center gap-2">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Toggle Sonos volume and seek controls"
+                onPress={() => setDrawer((prev) => (prev === 'controls' ? 'none' : 'controls'))}
+                style={({ pressed }) => ({
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  opacity: pressed ? 0.72 : 1,
+                })}
+              >
+                <View
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 8,
+                    backgroundColor: palette.secondary,
+                    borderWidth: 1,
+                    borderColor: palette.border,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    overflow: 'hidden',
+                  }}
+                >
+                  {webState.artwork ? (
+                    <Image
+                      source={{ uri: webState.artwork }}
+                      style={{ width: 34, height: 34 }}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <Globe size={15} strokeWidth={1.6} color={palette.muted} />
+                  )}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: palette.text, fontSize: 12, fontWeight: '600' }}
+                  >
+                    {webState.title || 'YouTube'}
+                  </Text>
+                  <View className="flex-row items-center gap-1" style={{ marginTop: 1 }}>
+                    <View
+                      style={{
+                        width: 5,
+                        height: 5,
+                        borderRadius: 2.5,
+                        backgroundColor: casting ? palette.statusOk : palette.subtle,
+                      }}
+                    />
+                    <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 10, flex: 1 }}>
+                      {casting
+                        ? `${speakerName} · Muted${duration > 0 ? ` · ${displayTime(shownPosition)}/${displayTime(duration)}` : ''}`
+                        : busy
+                          ? `Connecting ${speakerName}…`
+                          : 'Not casting'}
+                    </Text>
+                  </View>
+                </View>
+              </Pressable>
+
+              <View className="flex-row items-center gap-0.5">
+                <IconButton
+                  icon={SkipBack}
+                  label="Previous video"
+                  onPress={() => void onWebTransport('Previous')}
+                  palette={palette}
+                  size={30}
+                  iconSize={15}
+                />
+                <IconButton
+                  icon={webState.playing ? Pause : Play}
+                  label={webState.playing ? 'Pause' : 'Play'}
+                  onPress={() => void onWebTransport(webState.playing ? 'Pause' : 'Play')}
+                  palette={palette}
+                  size={34}
+                  iconSize={15}
+                  filled
+                />
+                <IconButton
+                  icon={SkipForward}
+                  label="Next video"
+                  onPress={() => void onWebTransport('Next')}
+                  palette={palette}
+                  size={30}
+                  iconSize={15}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Adjust Sonos volume and seek"
+                  onPress={() => setDrawer((prev) => (prev === 'controls' ? 'none' : 'controls'))}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    paddingHorizontal: 8,
+                    paddingVertical: 5,
+                    marginLeft: 2,
+                    borderRadius: 999,
+                    backgroundColor: drawer === 'controls' ? palette.accent : palette.subtleSurface,
+                    borderWidth: 1,
+                    borderColor: drawer === 'controls' ? palette.accent : palette.border,
+                    opacity: pressed ? 0.72 : 1,
+                  })}
+                >
+                  {muted ? (
+                    <VolumeX
+                      size={12}
+                      strokeWidth={2}
+                      color={drawer === 'controls' ? palette.accentFg : palette.muted}
+                    />
+                  ) : (
+                    <SlidersHorizontal
+                      size={11}
+                      strokeWidth={2}
+                      color={drawer === 'controls' ? palette.accentFg : palette.muted}
+                    />
+                  )}
+                  <Text
+                    style={{
+                      color: drawer === 'controls' ? palette.accentFg : palette.text,
+                      fontSize: 11,
+                      fontWeight: '600',
+                      fontVariant: ['tabular-nums'],
+                    }}
+                  >
+                    {`${shownVolume}%`}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {/* Row 2: Compact Thumb-Zone Browser + Cast Bar */}
+            <View className="flex-row items-center gap-1.5">
+              <IconButton
+                icon={ChevronLeft}
+                label="Web back"
+                disabled={!webState.canGoBack}
+                onPress={() => void onBack()}
+                palette={palette}
+                size={32}
+                iconSize={17}
+              />
+              <IconButton
+                icon={ChevronRight}
+                label="Web forward"
+                disabled={!webState.canGoForward}
+                onPress={() => void onForward()}
+                palette={palette}
+                size={32}
+                iconSize={17}
+              />
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Edit URL or choose site"
+                onPress={() => setDrawer((prev) => (prev === 'address' ? 'none' : 'address'))}
+                style={({ pressed }) => ({
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: palette.subtleSurface,
+                  borderWidth: 1,
+                  borderColor: drawer === 'address' ? palette.accent : palette.borderStrong,
+                  borderRadius: 999,
+                  paddingLeft: 10,
+                  paddingRight: 6,
+                  height: 32,
+                  gap: 6,
+                  opacity: pressed ? 0.75 : 1,
+                })}
+              >
+                <View className="flex-row items-center gap-1.5" style={{ flex: 1 }}>
+                  <Globe size={12} strokeWidth={1.8} color={palette.muted} />
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: palette.text, fontSize: 12, fontWeight: '500', flexShrink: 1 }}
+                  >
+                    {shortHost(webState.url || initialUrl)}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Reload page"
+                  onPress={(event) => {
+                    event.stopPropagation();
+                    void onReload();
+                  }}
+                  hitSlop={6}
+                  style={{ padding: 4 }}
+                >
+                  <RotateCw size={12} strokeWidth={1.9} color={palette.muted} />
+                </Pressable>
+              </Pressable>
+
+              {casting ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Stop web audio cast"
+                  disabled={busy}
+                  onPress={() => void onStopCast()}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    backgroundColor: palette.accent,
+                    borderRadius: 999,
+                    paddingHorizontal: 10,
+                    height: 32,
+                    opacity: busy ? 0.45 : pressed ? 0.72 : 1,
+                  })}
+                >
+                  <Square size={9} color={palette.accentFg} fill={palette.accentFg} />
+                  <Text style={{ color: palette.accentFg, fontSize: 11, fontWeight: '600' }}>
+                    Stop
+                  </Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cast web audio to Sonos"
+                  disabled={!connected || busy}
+                  onPress={() => void onStartCast()}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    backgroundColor: palette.accent,
+                    borderRadius: 999,
+                    paddingHorizontal: 10,
+                    height: 32,
+                    opacity: !connected || busy ? 0.45 : pressed ? 0.72 : 1,
+                  })}
+                >
+                  <Cast size={12} strokeWidth={2} color={palette.accentFg} />
+                  <Text style={{ color: palette.accentFg, fontSize: 11, fontWeight: '600' }}>
+                    Cast
+                  </Text>
+                </Pressable>
+              )}
+
+              <IconButton
+                icon={X}
+                label="Minimize web player"
+                onPress={onClose}
+                palette={palette}
+                bordered
+                size={32}
+                iconSize={15}
+              />
+            </View>
+          </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

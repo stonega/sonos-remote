@@ -4,12 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 import {
-  Cast,
   ChevronDown,
-  ChevronRight,
-  Globe,
   Monitor,
-  Music,
   Pause,
   Play,
   Settings2,
@@ -36,6 +32,7 @@ import { useRemote } from './player/useRemote';
 import { Artwork } from './ui/Artwork';
 import { Button, IconButton, Notice, Spinner } from './ui/Controls';
 import { LibrarySheet } from './ui/LibrarySheet';
+import { PhoneAudioPanel } from './ui/PhoneAudioPanel';
 import { SettingsSheet } from './ui/SettingsSheet';
 import { SetupSheet } from './ui/SetupSheet';
 import { radius, themes } from './ui/theme';
@@ -418,7 +415,7 @@ function RemoteScreen() {
               className="flex-row items-center gap-1"
               style={{
                 backgroundColor: palette.subtleSurface,
-                borderRadius: radius.md,
+                borderRadius: 14,
                 borderWidth: 1,
                 borderColor: palette.border,
                 paddingHorizontal: 10,
@@ -480,240 +477,27 @@ function RemoteScreen() {
               />
             </View>
 
-            <View
-              style={{
-                backgroundColor: palette.subtleSurface,
-                borderRadius: radius.md,
-                borderWidth: 1,
-                borderColor: palette.border,
-                padding: 14,
-                marginTop: 12,
-                gap: 10,
+            <PhoneAudioPanel
+              palette={palette}
+              connected={remote.connected}
+              busy={localAudio.busy}
+              status={localAudio.status}
+              webState={localAudio.webState}
+              notice={localAudio.notice}
+              error={localAudio.error}
+              onClearError={localAudio.clearError}
+              onOpenWeb={() => setWebCastOpen(true)}
+              onStopWeb={() => void localAudio.stopWebCast()}
+              onOpenLibrary={() => setLibraryOpen(true)}
+              onToggleCast={() => {
+                if (localAudio.status.casting) {
+                  void localAudio.stopCast();
+                } else {
+                  void localAudio.startCast();
+                }
               }}
-            >
-              <View
-                className="flex-row items-center justify-between"
-                style={{ paddingHorizontal: 2 }}
-              >
-                <Text
-                  style={{
-                    color: palette.muted,
-                    fontSize: 11,
-                    fontWeight: '600',
-                    letterSpacing: 1.2,
-                  }}
-                >
-                  PHONE AUDIO
-                </Text>
-                {localAudio.status.webCasting || localAudio.status.casting ? (
-                  <View className="flex-row items-center gap-1.5">
-                    <View
-                      style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: 3,
-                        backgroundColor: palette.statusOk,
-                      }}
-                    />
-                    <Text style={{ color: palette.statusOk, fontSize: 11, fontWeight: '500' }}>
-                      {localAudio.status.webCasting ? 'Web audio live' : 'Casting live'}
-                    </Text>
-                  </View>
-                ) : localAudio.status.running ? (
-                  <Text style={{ color: palette.muted, fontSize: 11 }}>Server active</Text>
-                ) : null}
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Open built-in YouTube and web audio player"
-                disabled={!remote.connected || localAudio.busy}
-                onPress={() => setWebCastOpen(true)}
-                style={({ pressed }) => ({
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  backgroundColor: localAudio.status.webCasting ? palette.accent : palette.surface,
-                  borderWidth: 1,
-                  borderColor: localAudio.status.webCasting ? palette.accent : palette.borderStrong,
-                  borderRadius: radius.sm,
-                  paddingVertical: 11,
-                  paddingHorizontal: 13,
-                  opacity: !remote.connected || localAudio.busy ? 0.4 : pressed ? 0.72 : 1,
-                })}
-              >
-                <View className="flex-row items-center gap-2" style={{ flex: 1 }}>
-                  <Globe
-                    size={15}
-                    strokeWidth={1.8}
-                    color={localAudio.status.webCasting ? palette.accentFg : palette.text}
-                  />
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      color: localAudio.status.webCasting ? palette.accentFg : palette.text,
-                      fontSize: 13,
-                      fontWeight: '600',
-                      flexShrink: 1,
-                    }}
-                  >
-                    {localAudio.status.webCasting
-                      ? `YouTube / Web · Phone muted`
-                      : 'YouTube / Web (mute phone)'}
-                  </Text>
-                </View>
-                <ChevronRight
-                  size={15}
-                  strokeWidth={1.8}
-                  color={localAudio.status.webCasting ? palette.accentFg : palette.muted}
-                />
-              </Pressable>
-              <View className="flex-row items-center gap-2.5">
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Browse phone music"
-                  disabled={!remote.connected || localAudio.busy}
-                  onPress={() => setLibraryOpen(true)}
-                  style={({ pressed }) => ({
-                    flex: 1,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 8,
-                    backgroundColor: palette.surface,
-                    borderWidth: 1,
-                    borderColor: palette.borderStrong,
-                    borderRadius: radius.sm,
-                    paddingVertical: 11,
-                    paddingHorizontal: 12,
-                    opacity: !remote.connected || localAudio.busy ? 0.4 : pressed ? 0.72 : 1,
-                  })}
-                >
-                  <Music size={15} strokeWidth={1.8} color={palette.text} />
-                  <Text style={{ color: palette.text, fontSize: 13, fontWeight: '500' }}>
-                    Local music
-                  </Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    localAudio.status.casting ? 'Stop casting phone audio' : 'Cast phone audio'
-                  }
-                  disabled={!remote.connected || localAudio.busy}
-                  onPress={() => {
-                    if (localAudio.status.casting) {
-                      void localAudio.stopCast();
-                    } else {
-                      void localAudio.startCast();
-                    }
-                  }}
-                  style={({ pressed }) => ({
-                    flex: 1,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 8,
-                    backgroundColor: localAudio.status.casting ? palette.accent : palette.surface,
-                    borderWidth: 1,
-                    borderColor: localAudio.status.casting ? palette.accent : palette.borderStrong,
-                    borderRadius: radius.sm,
-                    paddingVertical: 11,
-                    paddingHorizontal: 12,
-                    opacity: !remote.connected || localAudio.busy ? 0.4 : pressed ? 0.72 : 1,
-                  })}
-                >
-                  <Cast
-                    size={15}
-                    strokeWidth={1.8}
-                    color={localAudio.status.casting ? palette.accentFg : palette.text}
-                  />
-                  <Text
-                    style={{
-                      color: localAudio.status.casting ? palette.accentFg : palette.text,
-                      fontSize: 13,
-                      fontWeight: '500',
-                    }}
-                  >
-                    {localAudio.status.casting ? 'Stop cast' : 'Cast audio'}
-                  </Text>
-                </Pressable>
-              </View>
-              {localAudio.status.webCasting ? (
-                <View
-                  className="flex-row items-center justify-between"
-                  style={{ paddingHorizontal: 2 }}
-                >
-                  <Text numberOfLines={1} style={{ color: palette.muted, fontSize: 12, flex: 1 }}>
-                    {`Web audio on Sonos (phone muted)${localAudio.webState.title ? ` · ${localAudio.webState.title}` : ''}`}
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Stop web audio cast"
-                    onPress={() => void localAudio.stopWebCast()}
-                    style={{ paddingHorizontal: 6, paddingVertical: 2 }}
-                  >
-                    <Text style={{ color: palette.danger, fontSize: 12, fontWeight: '500' }}>
-                      Stop
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : localAudio.status.casting ? (
-                <Text
-                  style={{
-                    color: palette.muted,
-                    fontSize: 12,
-                    lineHeight: 18,
-                    paddingHorizontal: 2,
-                  }}
-                >
-                  Casting all phone audio · Switch to YouTube, Bilibili, or any music app.
-                </Text>
-              ) : localAudio.status.running ? (
-                <View
-                  className="flex-row items-center justify-between"
-                  style={{ paddingHorizontal: 2 }}
-                >
-                  <Text style={{ color: palette.muted, fontSize: 12, flex: 1 }}>
-                    Local music server active in background
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Stop local music server"
-                    onPress={() => void localAudio.stopService()}
-                    style={{ paddingHorizontal: 6, paddingVertical: 2 }}
-                  >
-                    <Text style={{ color: palette.danger, fontSize: 12, fontWeight: '500' }}>
-                      Stop
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
-              {localAudio.notice ? (
-                <Text
-                  style={{
-                    color: palette.text,
-                    fontSize: 12,
-                    fontWeight: '500',
-                    paddingHorizontal: 2,
-                  }}
-                >
-                  {localAudio.notice}
-                </Text>
-              ) : null}
-              {localAudio.error ? (
-                <View style={{ gap: 6 }}>
-                  <Notice palette={palette}>{localAudio.error}</Notice>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={localAudio.clearError}
-                    style={{ padding: 6 }}
-                  >
-                    <Text style={{ color: palette.muted, textAlign: 'center', fontSize: 12 }}>
-                      Dismiss
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
-            </View>
+              onStopService={() => void localAudio.stopService()}
+            />
 
             {remote.error ? (
               <View style={{ marginTop: 12, gap: 8 }}>

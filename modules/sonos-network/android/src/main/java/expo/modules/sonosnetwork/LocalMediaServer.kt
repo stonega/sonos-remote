@@ -3,9 +3,11 @@ package expo.modules.sonosnetwork
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.util.LruCache
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.io.OutputStream
 import java.net.Inet4Address
@@ -14,6 +16,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,6 +33,33 @@ class LocalMediaServer(
   @Volatile private var token: String = ""
   @Volatile private var liveArtworkJpeg: ByteArray? = null
   @Volatile private var liveArtworkVersion: Int = 0
+  private val streamLock = Any()
+  @Volatile private var activeLiveSocket: Socket? = null
+  @Volatile private var activeLiveLastWriteMs: Long = 0L
+  @Volatile private var activeWebSocket: Socket? = null
+  @Volatile private var activeWebLastWriteMs: Long = 0L
+
+  fun closeStalledLiveSockets(maxStallMs: Long = 6_000L): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    var closedAny = false
+    synchronized(streamLock) {
+      val liveSock = activeLiveSocket
+      if (liveSock != null && activeLiveLastWriteMs > 0L && now - activeLiveLastWriteMs > maxStallMs) {
+        activeLiveSocket = null
+        activeLiveLastWriteMs = 0L
+        runCatching { liveSock.close() }
+        closedAny = true
+      }
+      val webSock = activeWebSocket
+      if (webSock != null && activeWebLastWriteMs > 0L && now - activeWebLastWriteMs > maxStallMs) {
+        activeWebSocket = null
+        activeWebLastWriteMs = 0L
+        runCatching { webSock.close() }
+        closedAny = true
+      }
+    }
+    return closedAny
+  }
 
   val isRunning: Boolean
     get() = running.get()
@@ -107,6 +137,14 @@ class LocalMediaServer(
     val socket = serverSocket
     serverSocket = null
     runCatching { socket?.close() }
+    synchronized(streamLock) {
+      runCatching { activeLiveSocket?.close() }
+      activeLiveSocket = null
+      activeLiveLastWriteMs = 0L
+      runCatching { activeWebSocket?.close() }
+      activeWebSocket = null
+      activeWebLastWriteMs = 0L
+    }
     acceptThread?.interrupt()
     acceptThread = null
     artworkCache.evictAll()
@@ -117,6 +155,8 @@ class LocalMediaServer(
       socket.use { client ->
         client.soTimeout = 15_000
         client.tcpNoDelay = true
+        client.keepAlive = true
+        runCatching { client.sendBufferSize = 64 * 1024 }
         if (!isPrivateIpv4(client.inetAddress)) return
 
         val input = BufferedInputStream(client.getInputStream())
@@ -150,8 +190,8 @@ class LocalMediaServer(
         val route = rawPath.removePrefix(prefix)
 
         when {
-          route == "live.wav" -> serveLiveWav(method, output)
-          route == "web.wav" -> serveWebWav(method, output)
+          route == "live.wav" -> serveLiveWav(client, method, output)
+          route == "web.wav" -> serveWebWav(client, method, output)
           route == "live-art.jpg" -> serveLiveArt(method, output)
           route.startsWith("track/") -> serveTrack(route.removePrefix("track/"), method, headers["range"], output)
           route.startsWith("art/") -> serveArt(route.removePrefix("art/"), method, output)
@@ -285,81 +325,114 @@ class LocalMediaServer(
     output.flush()
   }
 
-  private fun serveWebWav(method: String, output: OutputStream) {
+  private fun serveWebWav(client: Socket, method: String, output: OutputStream) {
     if (!WebAudioCastManager.isCasting) {
       writeSimpleResponse(output, "503 Service Unavailable", "text/plain", "Web audio cast is not active")
       return
     }
     if (method == "HEAD") {
-      val header = "HTTP/1.1 200 OK\r\n" +
-        "Content-Type: audio/wav\r\n" +
-        "Accept-Ranges: none\r\n" +
-        "TransferMode.dlna.org: Streaming\r\n" +
-        "Cache-Control: no-store\r\n" +
-        "Connection: close\r\n\r\n"
-      output.write(header.toByteArray(Charsets.US_ASCII))
-      output.flush()
+      writeWavHeadResponse(output)
       return
     }
-
-    val header = "HTTP/1.1 200 OK\r\n" +
-      "Content-Type: audio/wav\r\n" +
-      "Transfer-Encoding: chunked\r\n" +
-      "Accept-Ranges: none\r\n" +
-      "TransferMode.dlna.org: Streaming\r\n" +
-      "Cache-Control: no-store\r\n" +
-      "Connection: close\r\n\r\n"
-    output.write(header.toByteArray(Charsets.US_ASCII))
-    writeChunk(output, AudioCaptureEngine.createStreamingWavHeader())
-    output.flush()
-
+    val previous = synchronized(streamLock) {
+      val prev = activeWebSocket
+      activeWebSocket = client
+      activeWebLastWriteMs = SystemClock.elapsedRealtime()
+      prev
+    }
+    if (previous != null && previous !== client) {
+      runCatching { previous.close() }
+    }
     val queue = WebAudioCastManager.subscribe()
-    // Maintain exact 1.0x real-time PCM pacing during idle/browsing gaps so Sonos never starves & drops the WAV stream.
-    var lastSentNanos = System.nanoTime()
     try {
-      while (running.get() && WebAudioCastManager.isCasting) {
-        val chunk = queue.poll(60, TimeUnit.MILLISECONDS)
-        if (chunk == null) {
-          val nowNanos = System.nanoTime()
-          val elapsedMs = ((nowNanos - lastSentNanos) / 1_000_000L).coerceIn(45L, 120L)
-          val frames = ((elapsedMs * AudioCaptureEngine.SAMPLE_RATE) / 1000L).toInt().coerceAtLeast(1)
-          val silence = ByteArray(frames * 4)
-          writeChunk(output, silence)
-          output.flush()
-          lastSentNanos = nowNanos
-          continue
-        }
-        if (chunk.isEmpty()) break
-        writeChunk(output, chunk)
-        output.flush()
-        lastSentNanos = System.nanoTime()
-      }
-      output.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
-      output.flush()
-    } catch (_: Throwable) {
-      // Client disconnected (e.g. Sonos stopped playback).
+      streamPacedWav(
+        queue = queue,
+        output = output,
+        isActive = { running.get() && WebAudioCastManager.isCasting },
+        onWriteSuccess = {
+          synchronized(streamLock) {
+            if (activeWebSocket === client) {
+              activeWebLastWriteMs = SystemClock.elapsedRealtime()
+            }
+          }
+        },
+      )
     } finally {
       WebAudioCastManager.unsubscribe(queue)
+      synchronized(streamLock) {
+        if (activeWebSocket === client) {
+          activeWebSocket = null
+          activeWebLastWriteMs = 0L
+        }
+      }
     }
   }
 
-  private fun serveLiveWav(method: String, output: OutputStream) {
+  private fun serveLiveWav(client: Socket, method: String, output: OutputStream) {
     if (!captureEngine.isRunning) {
       writeSimpleResponse(output, "503 Service Unavailable", "text/plain", "Live audio cast is not active")
       return
     }
     if (method == "HEAD") {
-      val header = "HTTP/1.1 200 OK\r\n" +
-        "Content-Type: audio/wav\r\n" +
-        "Accept-Ranges: none\r\n" +
-        "TransferMode.dlna.org: Streaming\r\n" +
-        "Cache-Control: no-store\r\n" +
-        "Connection: close\r\n\r\n"
-      output.write(header.toByteArray(Charsets.US_ASCII))
-      output.flush()
+      writeWavHeadResponse(output)
       return
     }
+    val previous = synchronized(streamLock) {
+      val prev = activeLiveSocket
+      activeLiveSocket = client
+      activeLiveLastWriteMs = SystemClock.elapsedRealtime()
+      prev
+    }
+    if (previous != null && previous !== client) {
+      runCatching { previous.close() }
+    }
+    val queue = captureEngine.subscribe()
+    try {
+      streamPacedWav(
+        queue = queue,
+        output = output,
+        isActive = { running.get() && captureEngine.isRunning },
+        onWriteSuccess = {
+          synchronized(streamLock) {
+            if (activeLiveSocket === client) {
+              activeLiveLastWriteMs = SystemClock.elapsedRealtime()
+            }
+          }
+        },
+      )
+    } finally {
+      captureEngine.unsubscribe(queue)
+      synchronized(streamLock) {
+        if (activeLiveSocket === client) {
+          activeLiveSocket = null
+          activeLiveLastWriteMs = 0L
+        }
+      }
+    }
+  }
 
+  private fun writeWavHeadResponse(output: OutputStream) {
+    val header = "HTTP/1.1 200 OK\r\n" +
+      "Content-Type: audio/wav\r\n" +
+      "Accept-Ranges: none\r\n" +
+      "TransferMode.dlna.org: Streaming\r\n" +
+      "Cache-Control: no-store\r\n" +
+      "Connection: close\r\n\r\n"
+    output.write(header.toByteArray(Charsets.US_ASCII))
+    output.flush()
+  }
+
+  /**
+   * Streams an unbounded 44.1kHz 16-bit stereo WAV over chunked HTTP with exact 1.000x
+   * wall-clock silence pacing whenever capture pauses (e.g. REMOTE_SUBMIX standby, track
+   * switches, or browsing) so Sonos never starves its jitter buffer and drops playback.
+   */
+  private fun streamPacedWav(
+    queue: ArrayBlockingQueue<ByteArray>,
+    output: OutputStream,
+    isActive: () -> Boolean,
+    onWriteSuccess: () -> Unit,
+  ) {
     val header = "HTTP/1.1 200 OK\r\n" +
       "Content-Type: audio/wav\r\n" +
       "Transfer-Encoding: chunked\r\n" +
@@ -369,21 +442,57 @@ class LocalMediaServer(
       "Connection: close\r\n\r\n"
     output.write(header.toByteArray(Charsets.US_ASCII))
     writeChunk(output, AudioCaptureEngine.createStreamingWavHeader())
+    // Pre-roll 80ms of silence so Sonos establishes its jitter buffer cleanly on connect.
+    writeChunk(output, ByteArray((AudioCaptureEngine.SAMPLE_RATE * 4 * 80) / 1000))
     output.flush()
+    onWriteSuccess()
 
-    val queue = captureEngine.subscribe()
-    val silence = ByteArray(3528)
+    val batch = ByteArrayOutputStream(16 * 1024)
+    val minCoalesceBytes = 7056 // ~40ms stereo PCM (~25 flushes/sec max over 2.4 GHz Wi-Fi)
+    val maxCoalesceBytes = 14_112 // ~80ms
+    var pacedClockNanos = System.nanoTime()
+
     try {
-      while (running.get() && captureEngine.isRunning) {
-        val chunk = queue.poll(50, TimeUnit.MILLISECONDS)
-        if (chunk != null) {
-          if (chunk.isEmpty()) break
-          writeChunk(output, chunk)
+      while (isActive()) {
+        val first = queue.poll(30, TimeUnit.MILLISECONDS)
+        if (first != null) {
+          if (first.isEmpty()) break
+          batch.reset()
+          batch.write(first)
+          while (batch.size() < minCoalesceBytes) {
+            val extra = queue.poll() ?: break
+            if (extra.isEmpty()) {
+              if (batch.size() > 0) {
+                writeChunk(output, batch.toByteArray())
+                output.flush()
+              }
+              return
+            }
+            batch.write(extra)
+            if (batch.size() >= maxCoalesceBytes) break
+          }
+          writeChunk(output, batch.toByteArray())
           output.flush()
-        } else if (captureEngine.isRunning) {
-          // Keep Sonos fed with silence if capture pauses momentarily so it never times out.
-          writeChunk(output, silence)
-          output.flush()
+          onWriteSuccess()
+          pacedClockNanos = System.nanoTime()
+        } else if (isActive()) {
+          val nowNanos = System.nanoTime()
+          val elapsedNanos = nowNanos - pacedClockNanos
+          // Wait until at least 40ms of silence is due, then emit exact 1.000x sample count.
+          if (elapsedNanos >= 40_000_000L) {
+            val frames = ((elapsedNanos * AudioCaptureEngine.SAMPLE_RATE) / 1_000_000_000L)
+              .toInt()
+              .coerceIn(882, 8820) // 20ms..200ms per write
+            writeChunk(output, ByteArray(frames * 4))
+            output.flush()
+            onWriteSuccess()
+            val emittedNanos = (frames.toLong() * 1_000_000_000L) / AudioCaptureEngine.SAMPLE_RATE
+            pacedClockNanos = if (nowNanos - (pacedClockNanos + emittedNanos) > 250_000_000L) {
+              nowNanos
+            } else {
+              pacedClockNanos + emittedNanos
+            }
+          }
         }
       }
       runCatching {
@@ -391,9 +500,7 @@ class LocalMediaServer(
         output.flush()
       }
     } catch (_: Throwable) {
-      // Client disconnected (e.g. Sonos stopped or switched source).
-    } finally {
-      captureEngine.unsubscribe(queue)
+      // Client disconnected (e.g. Sonos stopped playback or socket was closed after stall).
     }
   }
 

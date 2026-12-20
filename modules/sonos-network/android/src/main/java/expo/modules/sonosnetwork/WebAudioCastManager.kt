@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -33,12 +34,16 @@ class BackgroundWebView(context: Context) : WebView(context) {
   override fun onWindowVisibilityChanged(visibility: Int) {
     super.onWindowVisibilityChanged(if (keepAliveInBackground) View.VISIBLE else visibility)
   }
+
+  override fun dispatchWindowVisibilityChanged(visibility: Int) {
+    super.dispatchWindowVisibilityChanged(if (keepAliveInBackground) View.VISIBLE else visibility)
+  }
 }
 
 object WebAudioCastManager {
   private const val TAG = "WebAudioCast"
   private const val TARGET_RATE = AudioCaptureEngine.SAMPLE_RATE // 44100
-  private const val SUBSCRIBER_QUEUE_CAPACITY = 48
+  private const val SUBSCRIBER_QUEUE_CAPACITY = 90
   const val DEFAULT_URL = "https://m.youtube.com"
 
   private const val CHROME_MOBILE_UA =
@@ -49,6 +54,21 @@ object WebAudioCastManager {
   private val subscribers = CopyOnWriteArrayList<ArrayBlockingQueue<ByteArray>>()
   private val casting = AtomicBoolean(false)
   private val lastAudioNanos = AtomicLong(0L)
+  private val keepAliveRunnable = object : Runnable {
+    override fun run() {
+      if (!casting.get()) return
+      val view = webView
+      if (view != null) {
+        view.onResume()
+        view.resumeTimers()
+        view.evaluateJavascript(
+          "if(window.__sonosKeepAliveTick)window.__sonosKeepAliveTick();",
+          null,
+        )
+      }
+      mainHandler.postDelayed(this, 12_000L)
+    }
+  }
 
   @Volatile private var webView: BackgroundWebView? = null
   @Volatile private var contextWrapper: MutableContextWrapper? = null
@@ -226,9 +246,15 @@ object WebAudioCastManager {
   fun setCasting(context: Context, enabled: Boolean, pauseOnStop: Boolean = false) {
     casting.set(enabled)
     mainHandler.post {
+      mainHandler.removeCallbacks(keepAliveRunnable)
       val view = if (enabled) ensureWebView(context) else webView
       if (view != null) {
         view.keepAliveInBackground = enabled
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          // Keep Chromium's sandboxed WebView renderer bound at IMPORTANT priority even when not visible
+          // so Android's Cached App Freezer does not freeze YouTube audio in the background.
+          view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, !enabled)
+        }
         view.onResume()
         view.resumeTimers()
         val js = buildString {
@@ -243,6 +269,9 @@ object WebAudioCastManager {
           append(");")
         }
         view.evaluateJavascript(js, null)
+        if (enabled) {
+          mainHandler.postDelayed(keepAliveRunnable, 12_000L)
+        }
       }
     }
     if (!enabled) {
@@ -314,6 +343,9 @@ object WebAudioCastManager {
         }
       }
       keepAliveInBackground = casting.get()
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, !casting.get())
+      }
     }
     webView = view
     return view
@@ -521,6 +553,8 @@ object WebAudioCastManager {
       var outGain = null;
       var processor = null;
       var hooked = new WeakMap();
+      var userPaused = false;
+      var hadStartedPlayback = false;
 
       function primaryMedia() {
         var list = document.querySelectorAll('video, audio');
@@ -655,14 +689,17 @@ object WebAudioCastManager {
       window.__sonosMediaCmd = function(cmd) {
         var el = primaryMedia();
         if (cmd === 'play') {
+          userPaused = false;
           ensureAudioGraph();
           if (el) {
             hookMediaElement(el);
             el.play().catch(function() {});
           }
         } else if (cmd === 'pause') {
+          userPaused = true;
           if (el) el.pause();
         } else if (cmd === 'next') {
+          userPaused = false;
           var nextBtn = document.querySelector(
             '.ytp-next-button, button[aria-label*="Next"], button[aria-label*="下一个"], .next-button, .bpx-player-ctrl-next'
           );
@@ -672,6 +709,7 @@ object WebAudioCastManager {
             el.currentTime = Math.max(0, el.duration - 0.5);
           }
         } else if (cmd === 'previous') {
+          userPaused = false;
           if (el && el.currentTime > 4) {
             el.currentTime = 0;
           } else {
@@ -685,6 +723,21 @@ object WebAudioCastManager {
         setTimeout(reportMetadata, 120);
       };
 
+      window.__sonosKeepAliveTick = function() {
+        if (!window.__sonosCastActive) return;
+        ensureAudioGraph();
+        scanElements();
+        dismissIdlePrompts();
+        if (ctx && ctx.state === 'suspended') {
+          ctx.resume().catch(function() {});
+        }
+        var el = primaryMedia();
+        if (el && hadStartedPlayback && !userPaused && el.paused && !el.ended && el.readyState >= 2) {
+          el.play().catch(function() {});
+        }
+        reportMetadata();
+      };
+
       window.__sonosSeekTo = function(sec) {
         var el = primaryMedia();
         if (!el || typeof sec !== 'number' || !isFinite(sec)) return;
@@ -695,6 +748,8 @@ object WebAudioCastManager {
 
       document.addEventListener('play', function(e) {
         if (e.target && (e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) {
+          userPaused = false;
+          hadStartedPlayback = true;
           hookMediaElement(e.target);
           reportMetadata();
         }
@@ -702,6 +757,8 @@ object WebAudioCastManager {
 
       document.addEventListener('playing', function(e) {
         if (e.target && (e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) {
+          userPaused = false;
+          hadStartedPlayback = true;
           ensureAudioGraph();
           hookMediaElement(e.target);
           reportMetadata();
@@ -710,6 +767,7 @@ object WebAudioCastManager {
 
       document.addEventListener('pause', function(e) {
         if (e.target && (e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) {
+          if (document.hasFocus()) userPaused = true;
           reportMetadata();
         }
       }, true);

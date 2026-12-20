@@ -72,6 +72,9 @@ class MediaNotificationManager(
   val hasState: Boolean
     get() = currentState != null
 
+  val transportUrl: String?
+    get() = currentState?.transportUrl
+
   fun update(state: MediaNotificationState, castingLive: Boolean) {
     currentState = state
     ensureSession()

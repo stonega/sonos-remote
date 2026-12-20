@@ -112,6 +112,16 @@ export async function stopWebAudioCast(): Promise<LocalMediaStatus> {
   return requireNative().stopWebAudioCast();
 }
 
+export async function setCastTarget(payload: {
+  transportUrl: string | null;
+  title?: string;
+  artist?: string;
+  artworkUrl?: string | null;
+}): Promise<void> {
+  if (!SonosNetwork?.setCastTarget) return;
+  await SonosNetwork.setCastTarget(payload).catch(() => undefined);
+}
+
 export async function loadWebUrl(url: string): Promise<WebCastState> {
   return requireNative().loadWebUrl(url);
 }

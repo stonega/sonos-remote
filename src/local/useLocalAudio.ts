@@ -12,6 +12,7 @@ import {
   getWebCastState,
   loadWebUrl,
   scanLocalMusic,
+  setCastTarget,
   startLiveAudioCast,
   startLocalMediaServer,
   startWebAudioCast,
@@ -132,6 +133,25 @@ export function useLocalAudio({
   }, [syncStatus, syncWebState]);
 
   useEffect(() => {
+    if (!status.casting) return;
+    let active = AppState.currentState === 'active';
+    const interval = setInterval(() => {
+      if (!active) return;
+      void syncStatus();
+    }, 3000);
+    const sub = AppState.addEventListener('change', (state) => {
+      active = state === 'active';
+      if (active) {
+        void syncStatus();
+      }
+    });
+    return () => {
+      clearInterval(interval);
+      sub.remove();
+    };
+  }, [status.casting, syncStatus]);
+
+  useEffect(() => {
     if (!status.webCasting) return;
     let active = AppState.currentState === 'active';
     const interval = setInterval(() => {
@@ -223,6 +243,7 @@ export function useLocalAudio({
       try {
         const nextStatus = await startLocalMediaServer(speaker.name);
         setStatus(nextStatus);
+        setWebState((prev) => ({ ...prev, casting: false, playing: false }));
         const playable = list.map((item) => toPlayableTrack(item, nextStatus.baseUrl));
         await runAsync((client) => client.playQueue(playable, startIndex));
         setNotice(`Playing ${list[startIndex]?.title ?? 'local music'}`);
@@ -272,13 +293,20 @@ export function useLocalAudio({
     try {
       const nextStatus = await startLiveAudioCast(speaker.name);
       setStatus(nextStatus);
+      setWebState((prev) => ({ ...prev, casting: false, playing: false }));
       if (!nextStatus.streamUrl) {
         throw new Error('Could not start the local live audio stream.');
       }
-      await runAsync((client) =>
-        client.playLiveStream(nextStatus.streamUrl, 'Phone Audio', 'YouTube & Apps'),
-      );
-      setNotice('Casting phone audio to Sonos');
+      await runAsync(async (client) => {
+        await client.playLiveStream(nextStatus.streamUrl, 'Phone Audio', 'YouTube & Apps');
+        await setCastTarget({
+          transportUrl: client.controlEndpoints().transportUrl,
+          title: 'Phone Audio',
+          artist: 'YouTube & Apps',
+          artworkUrl: null,
+        });
+      });
+      setNotice('Casting phone audio to Sonos · Phone muted');
       return true;
     } catch (err) {
       const text = message(err);
@@ -331,14 +359,20 @@ export function useLocalAudio({
         nextStatus.liveArtUrl ||
         (latestWeb.artwork.startsWith('https://') ? latestWeb.artwork : null);
       lastWebRebindAtRef.current = Date.now();
-      await runAsync((client) =>
-        client.playLiveStream(
+      await runAsync(async (client) => {
+        await client.playLiveStream(
           nextStatus.webStreamUrl,
           latestWeb.title || 'YouTube',
           latestWeb.artist || 'Web audio',
           artwork,
-        ),
-      );
+        );
+        await setCastTarget({
+          transportUrl: client.controlEndpoints().transportUrl,
+          title: latestWeb.title || 'YouTube',
+          artist: latestWeb.artist || 'Web audio',
+          artworkUrl: artwork,
+        });
+      });
       setWebState((prev) => ({ ...prev, casting: true }));
       setNotice('Web audio on Sonos · Phone muted');
       return true;

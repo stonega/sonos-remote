@@ -73,6 +73,12 @@ export const SonosNetwork = requireOptionalNativeModule<{
   stopLiveAudioCast(): Promise<LocalMediaStatus>;
   startWebAudioCast(label: string): Promise<LocalMediaStatus>;
   stopWebAudioCast(): Promise<LocalMediaStatus>;
+  setCastTarget(payload: {
+    transportUrl: string | null;
+    title?: string;
+    artist?: string;
+    artworkUrl?: string | null;
+  }): Promise<void>;
   loadWebUrl(url: string): Promise<WebCastState>;
   webGoBack(): Promise<WebCastState>;
   webGoForward(): Promise<WebCastState>;

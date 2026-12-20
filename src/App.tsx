@@ -18,14 +18,18 @@ import {
 } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import {
+  LayoutAnimation,
+  Platform,
   Pressable,
   ScrollView,
   Text,
+  UIManager,
   useColorScheme,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SonosWebCastNativeView } from '../modules/sonos-network';
 import { useLocalAudio } from './local/useLocalAudio';
 import { displayTime, supports } from './player/policy';
 import { useRemote } from './player/useRemote';
@@ -37,6 +41,10 @@ import { SettingsSheet } from './ui/SettingsSheet';
 import { SetupSheet } from './ui/SetupSheet';
 import { radius, themes } from './ui/theme';
 import { WebCastSheet } from './ui/WebCastSheet';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -72,6 +80,7 @@ function RemoteScreen() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [webCastOpen, setWebCastOpen] = useState(false);
+  const [volumeOpen, setVolumeOpen] = useState(false);
   const [volume, setVolume] = useState<number | null>(null);
   const [position, setPosition] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -226,7 +235,11 @@ function RemoteScreen() {
                 }}
               />
               <Text style={{ color: palette.muted, fontSize: 12 }}>
-                {remote.connected ? 'Connected' : 'Connecting'}
+                {remote.reconnecting
+                  ? 'Reconnecting…'
+                  : remote.connected
+                    ? 'Connected'
+                    : 'Connecting'}
               </Text>
             </View>
           </Pressable>
@@ -242,15 +255,32 @@ function RemoteScreen() {
             SONOS REMOTE
           </Text>
         )}
-        <IconButton
-          icon={Settings2}
-          label="Open settings"
-          onPress={() => setSettingsOpen(true)}
-          palette={palette}
-          bordered
-          size={38}
-          iconSize={18}
-        />
+        <View className="flex-row items-center gap-2">
+          {remote.speaker ? (
+            <IconButton
+              icon={snapshot?.muted ? VolumeX : Volume2}
+              label={volumeOpen ? 'Hide volume control' : 'Show volume control'}
+              onPress={() => {
+                LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                setVolumeOpen((open) => !open);
+              }}
+              palette={palette}
+              bordered={!volumeOpen}
+              filled={volumeOpen}
+              size={38}
+              iconSize={18}
+            />
+          ) : null}
+          <IconButton
+            icon={Settings2}
+            label="Open settings"
+            onPress={() => setSettingsOpen(true)}
+            palette={palette}
+            bordered
+            size={38}
+            iconSize={18}
+          />
+        </View>
       </View>
       <ScrollView
         style={{ flex: 1 }}
@@ -273,7 +303,13 @@ function RemoteScreen() {
           </View>
         ) : remote.speaker ? (
           <>
-            <View style={{ alignItems: 'center', paddingTop: 26, paddingBottom: 22 }}>
+            <View
+              style={{
+                alignItems: 'center',
+                paddingTop: 26,
+                paddingBottom: volumeOpen ? 22 : 10,
+              }}
+            >
               <Artwork uri={displayedArtwork} palette={palette} size={artSize} />
 
               <View style={{ width: '100%', alignItems: 'center', marginTop: 22 }}>
@@ -411,71 +447,73 @@ function RemoteScreen() {
               </View>
             </View>
 
-            <View
-              className="flex-row items-center gap-1"
-              style={{
-                backgroundColor: palette.subtleSurface,
-                borderRadius: 14,
-                borderWidth: 1,
-                borderColor: palette.border,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-              }}
-            >
-              <IconButton
-                icon={snapshot?.muted ? VolumeX : Volume1}
-                label={snapshot?.muted ? 'Unmute speaker' : 'Mute speaker'}
-                disabled={disconnected}
-                onPress={() => remote.setMute(!snapshot?.muted)}
-                palette={palette}
-                size={38}
-                iconSize={18}
-              />
-              <Slider
-                accessibilityLabel="Speaker volume"
-                accessibilityValue={{
-                  min: 0,
-                  max: 100,
-                  now: displayedVolume,
+            {volumeOpen ? (
+              <View
+                className="flex-row items-center gap-1"
+                style={{
+                  backgroundColor: palette.subtleSurface,
+                  borderRadius: 14,
+                  borderWidth: 1,
+                  borderColor: palette.border,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
                 }}
-                style={{ flex: 1, height: 40 }}
-                minimumValue={0}
-                maximumValue={100}
-                step={1}
-                value={displayedVolume}
-                disabled={disconnected}
-                minimumTrackTintColor={palette.accentStrong}
-                maximumTrackTintColor={palette.border}
-                thumbTintColor={palette.accentStrong}
-                onSlidingStart={(value) => {
-                  slidingVolumeRef.current = true;
-                  setVolume(Math.round(value));
-                }}
-                onValueChange={(value) => {
-                  const rounded = Math.round(value);
-                  if (!slidingVolumeRef.current) return;
-                  setVolume(rounded);
-                  const ts = Date.now();
-                  if (ts - lastVolumeSentAt.current >= 90) {
-                    lastVolumeSentAt.current = ts;
+              >
+                <IconButton
+                  icon={snapshot?.muted ? VolumeX : Volume1}
+                  label={snapshot?.muted ? 'Unmute speaker' : 'Mute speaker'}
+                  disabled={disconnected}
+                  onPress={() => remote.setMute(!snapshot?.muted)}
+                  palette={palette}
+                  size={38}
+                  iconSize={18}
+                />
+                <Slider
+                  accessibilityLabel="Speaker volume"
+                  accessibilityValue={{
+                    min: 0,
+                    max: 100,
+                    now: displayedVolume,
+                  }}
+                  style={{ flex: 1, height: 40 }}
+                  minimumValue={0}
+                  maximumValue={100}
+                  step={1}
+                  value={displayedVolume}
+                  disabled={disconnected}
+                  minimumTrackTintColor={palette.accentStrong}
+                  maximumTrackTintColor={palette.border}
+                  thumbTintColor={palette.accentStrong}
+                  onSlidingStart={(value) => {
+                    slidingVolumeRef.current = true;
+                    setVolume(Math.round(value));
+                  }}
+                  onValueChange={(value) => {
+                    const rounded = Math.round(value);
+                    if (!slidingVolumeRef.current) return;
+                    setVolume(rounded);
+                    const ts = Date.now();
+                    if (ts - lastVolumeSentAt.current >= 90) {
+                      lastVolumeSentAt.current = ts;
+                      remote.setVolume(rounded);
+                    }
+                  }}
+                  onSlidingComplete={(value) => {
+                    const rounded = Math.round(value);
+                    slidingVolumeRef.current = false;
+                    setVolume(null);
+                    lastVolumeSentAt.current = Date.now();
                     remote.setVolume(rounded);
-                  }
-                }}
-                onSlidingComplete={(value) => {
-                  const rounded = Math.round(value);
-                  slidingVolumeRef.current = false;
-                  setVolume(null);
-                  lastVolumeSentAt.current = Date.now();
-                  remote.setVolume(rounded);
-                }}
-              />
-              <Volume2
-                color={palette.muted}
-                size={17}
-                strokeWidth={1.7}
-                style={{ marginRight: 8 }}
-              />
-            </View>
+                  }}
+                />
+                <Volume2
+                  color={palette.muted}
+                  size={17}
+                  strokeWidth={1.7}
+                  style={{ marginRight: 8 }}
+                />
+              </View>
+            ) : null}
 
             <PhoneAudioPanel
               palette={palette}
@@ -673,6 +711,17 @@ function RemoteScreen() {
         onSetVolume={remote.setVolume}
         onToggleMute={() => remote.setMute(!snapshot?.muted)}
       />
+      {webCasting && !webCastOpen && SonosWebCastNativeView ? (
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', width: 1, height: 1, opacity: 0.01, overflow: 'hidden' }}
+        >
+          <SonosWebCastNativeView
+            initialUrl={localAudio.webInitialUrl}
+            style={{ width: 1, height: 1 }}
+          />
+        </View>
+      ) : null}
       <SettingsSheet
         visible={settingsOpen}
         onClose={() => setSettingsOpen(false)}

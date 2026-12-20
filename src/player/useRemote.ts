@@ -89,8 +89,12 @@ export function useRemote() {
     };
   }, []);
 
+  const speakerLocationRef = useRef<string | null>(null);
+  speakerLocationRef.current = speaker?.location ?? null;
+
   useEffect(() => {
     if (!hydrated || !settings.location) return;
+    if (speakerLocationRef.current === settings.location) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
@@ -151,10 +155,11 @@ export function useRemote() {
       return fresh;
     },
     enabled: Boolean(client) && visible,
-    refetchInterval: (current) => (current.state.status === 'error' ? 8000 : POLL_INTERVAL),
+    refetchInterval: (current) => (current.state.status === 'error' ? 3500 : POLL_INTERVAL),
     refetchIntervalInBackground: false,
     networkMode: 'always',
-    retry: false,
+    retry: 2,
+    retryDelay: (attempt) => (attempt === 0 ? 500 : 1200),
   });
 
   const patchSnapshot = useCallback(
@@ -368,6 +373,7 @@ export function useRemote() {
     },
     snapshot: query.data ?? null,
     loading: Boolean(speaker) && query.isPending,
+    reconnecting: Boolean(speaker && query.failureCount > 0 && !query.isError),
     connected: Boolean(query.data) && !query.isError,
     error: setupError || (query.error ? message(query.error) : null),
     commandError: volumeError || (command.error ? message(command.error) : null),

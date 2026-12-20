@@ -301,6 +301,15 @@ class SonosNetworkModule : Module() {
       SonosCastController.stopWebAudioCast(context)
     }
 
+    AsyncFunction("setCastTarget") { payload: Map<String, Any?> ->
+      SonosCastController.setCastTarget(
+        transportUrl = payload["transportUrl"] as? String,
+        title = payload["title"] as? String,
+        artist = payload["artist"] as? String,
+        artworkUrl = payload["artworkUrl"] as? String,
+      )
+    }
+
     AsyncFunction("loadWebUrl") { url: String ->
       val context = appContext.reactContext ?: error("Android context is unavailable.")
       WebAudioCastManager.loadUrl(context, url)

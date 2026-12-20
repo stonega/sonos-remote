@@ -23,9 +23,10 @@ class AudioCaptureEngine(
     const val SAMPLE_RATE = 44_100
     const val CHANNELS = 2
     const val BITS_PER_SAMPLE = 16
-    // ~20ms of stereo 16-bit PCM at 44.1kHz (44100 * 2 * 2 / 50 = 3528 bytes).
-    private const val CHUNK_BYTES = 3528
-    private const val SUBSCRIBER_QUEUE_CAPACITY = 30
+    // ~40ms of stereo 16-bit PCM at 44.1kHz (44100 * 2 * 2 / 25 = 7056 bytes).
+    private const val CHUNK_BYTES = 7056
+    private const val SUBSCRIBER_QUEUE_CAPACITY = 90
+    private const val MAX_RECOVER_ATTEMPTS = 5
 
     /**
      * Standard 44-byte RIFF/WAVE header with maximum 32-bit chunk sizes so Sonos
@@ -58,6 +59,7 @@ class AudioCaptureEngine(
   @Volatile private var projection: MediaProjection? = null
   @Volatile private var audioRecord: AudioRecord? = null
   @Volatile private var worker: Thread? = null
+  @Volatile private var activeExcludedUid: Int? = null
 
   private val projectionCallback = object : MediaProjection.Callback() {
     override fun onStop() {
@@ -106,6 +108,7 @@ class AudioCaptureEngine(
 
     synchronized(recordLock) {
       projection = mediaProjection
+      activeExcludedUid = excludedUid
       audioRecord = record
       running.set(true)
       startReaderThread(record)
@@ -140,7 +143,7 @@ class AudioCaptureEngine(
 
     val record = AudioRecord.Builder()
       .setAudioFormat(format)
-      .setBufferSizeInBytes(minBuffer * 2)
+      .setBufferSizeInBytes(minBuffer * 4)
       .setAudioPlaybackCaptureConfig(config)
       .build()
 
@@ -151,45 +154,87 @@ class AudioCaptureEngine(
     return record
   }
 
-  private fun startReaderThread(record: AudioRecord) {
-    record.startRecording()
+  private fun startReaderThread(initialRecord: AudioRecord) {
+    initialRecord.startRecording()
     val thread = Thread({
+      var currentRecord = initialRecord
+      var recoverAttempts = 0
+      var fatalFailure = false
       runCatching {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val buffer = ByteArray(CHUNK_BYTES)
-        val silence = ByteArray(CHUNK_BYTES)
-        while (running.get() && audioRecord === record) {
+        while (running.get() && audioRecord === currentRecord) {
+          // Non-blocking read prevents stalling inside AHAL_StreamRemoteSubmix when the
+          // playing app pauses and Android puts REMOTE_SUBMIX into threadLoop_standby.
+          // LocalMediaServer handles exact 1.000x real-time silence pacing during standby gaps.
           val read = try {
-            record.read(buffer, 0, buffer.size)
+            currentRecord.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
           } catch (_: Throwable) {
-            -1
+            AudioRecord.ERROR_DEAD_OBJECT
           }
-          if (audioRecord !== record) break
-          val payload = when {
-            read > 0 -> buffer.copyOf(read)
+          if (!running.get() || audioRecord !== currentRecord) break
+          when {
+            read > 0 -> {
+              recoverAttempts = 0
+              if (subscribers.isEmpty()) continue
+              val payload = buffer.copyOf(read)
+              for (queue in subscribers) {
+                while (!queue.offer(payload)) {
+                  queue.poll()
+                }
+              }
+            }
             read == 0 -> {
               try {
-                Thread.sleep(20)
+                Thread.sleep(8)
               } catch (_: InterruptedException) {
                 break
               }
-              silence
             }
-            else -> break
-          }
-          if (subscribers.isEmpty()) continue
-          for (queue in subscribers) {
-            // Drop oldest buffered chunk rather than letting Sonos latency grow unbounded.
-            while (!queue.offer(payload)) {
-              queue.poll()
+            else -> {
+              // Attempt automatic AudioRecord recreation on transient HAL/AudioFlinger resets.
+              recoverAttempts++
+              if (recoverAttempts > MAX_RECOVER_ATTEMPTS) {
+                fatalFailure = true
+                break
+              }
+              try {
+                Thread.sleep(250L * recoverAttempts)
+              } catch (_: InterruptedException) {
+                break
+              }
+              val replacement = recreateAudioRecord(currentRecord)
+              if (replacement == null) {
+                fatalFailure = true
+                break
+              }
+              currentRecord = replacement
             }
           }
         }
+      }
+      if (fatalFailure && running.get()) {
+        stop()
+        onStoppedExternally()
       }
     }, "sonos-audio-capture")
     thread.isDaemon = true
     worker = thread
     thread.start()
+  }
+
+  private fun recreateAudioRecord(failedRecord: AudioRecord): AudioRecord? {
+    synchronized(recordLock) {
+      if (!running.get() || audioRecord !== failedRecord) return null
+      val proj = projection ?: return null
+      runCatching { failedRecord.stop() }
+      runCatching { failedRecord.release() }
+      val next = runCatching {
+        createAudioRecord(proj, activeExcludedUid).also { it.startRecording() }
+      }.getOrNull()
+      audioRecord = next
+      return next
+    }
   }
 
   fun stop() {
@@ -208,6 +253,7 @@ class AudioCaptureEngine(
 
       val currentProjection = projection
       projection = null
+      activeExcludedUid = null
       if (currentProjection != null) {
         runCatching { currentProjection.unregisterCallback(projectionCallback) }
         runCatching { currentProjection.stop() }
